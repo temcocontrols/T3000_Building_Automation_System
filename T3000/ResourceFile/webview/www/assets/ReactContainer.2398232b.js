@@ -1,0 +1,1 @@
+import{i as t}from"./react.d5a78475.js";import{o as a,Z as e,ah as o}from"./index.077a312e.js";import"./client.3491c17b.js";const s={id:"t3000-react-root"},i={__name:"ReactContainer",setup:i=>(a((()=>{setTimeout((()=>{t()}),10)})),(t,a)=>(e(),o("div",s)))};export{i as default};

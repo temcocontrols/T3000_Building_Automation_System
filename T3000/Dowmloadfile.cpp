@@ -832,9 +832,10 @@ BOOL Dowmloadfile::OnInitDialog()
 
 	productfolder = GetProdcutFtpPath(m_product_isp_auto_flash.product_class_id);
 
+    // 默认使用 AppConfig.props 中的 MY_UPDATE（Update T3000 Software）；特殊客户再覆盖
+    GetDlgItem(IDC_BUTTON_UPDATE_T3000)->SetWindowTextW(_T("") MY_UPDATE);
     if (m_special_customer != 0)
     {
-
         GetDlgItem(IDC_BUTTON_UPDATE_T3000)->SetWindowTextW(_T("Update\r\n ") + cs_special_name);
     }
 
