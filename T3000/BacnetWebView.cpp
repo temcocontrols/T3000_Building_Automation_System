@@ -974,8 +974,11 @@ static CString ReportFolder()
 	CString folder(path);
 	const int slash = folder.ReverseFind(_T('\\'));
 	if (slash < 0) { return CString(_T(".")); }
-	folder = folder.Left(slash + 1) + _T("reports");
-	::CreateDirectory(folder, NULL);
+	/* Report bundles and captures live with the rest of the WebView runtime data, under
+	   ResourceFile\webview\t3web\reports — the folder the Rust API writes to as well
+	   (get_t3000_reports_path()) — instead of a stray `reports` folder in the install root. */
+	folder = folder.Left(slash + 1) + _T("ResourceFile\\webview\\t3web\\reports");
+	::SHCreateDirectoryEx(NULL, folder, NULL);
 	return folder;
 }
 

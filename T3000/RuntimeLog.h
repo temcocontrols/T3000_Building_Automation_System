@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <mutex>
+#include <ShlObj.h>
 
 // Ring buffer of the last things the app did, so a bug report can carry the
 // "what did you click just before this" that people never type.
@@ -70,7 +71,8 @@ public:
 		return (int)m_entries.size();
 	}
 
-	// Mirror the buffer to <exe folder>\T3000-runtime.log, rotated at 1 MB.
+	// Mirror the buffer to <exe folder>\ResourceFile\webview\t3web\logs\T3000-runtime.log,
+	// rotated at 1 MB.
 	CString Save() const
 	{
 		TCHAR exePath[MAX_PATH] = { 0 };
@@ -79,7 +81,19 @@ public:
 		CString path(exePath);
 		const int slash = path.ReverseFind(_T('\\'));
 		if (slash < 0) { return CString(); }
-		path = path.Left(slash + 1) + _T("T3000-runtime.log");
+		path = path.Left(slash + 1) + _T("ResourceFile\\webview\\t3web\\logs\\T3000-runtime.log");
+
+		/* The log belongs with the rest of the WebView runtime state. SHCreateDirectoryEx makes
+		   ResourceFile\webview\t3web\logs on a machine that does not have it yet. */
+		{
+			CString logDir(path);
+			const int logSlash = logDir.ReverseFind(_T('\\'));
+			if (logSlash > 0)
+			{
+				logDir = logDir.Left(logSlash);
+				::SHCreateDirectoryEx(NULL, logDir, NULL);
+			}
+		}
 
 		const CString rotated = path + _T(".1");
 		WIN32_FILE_ATTRIBUTE_DATA fad;
