@@ -1236,6 +1236,99 @@ typedef struct
     register_point heat_db;
 }Str_tstat_setpoint;
 
+/* Psychrometric chart, prog file version 9.
+   Sits after inputs, outputs, graphics screens and the version-8 schedule flags.
+   Names are the text the user types: a node may be "OUTSIDE AIR", a line "COOL".
+   Packed size: node 50, line 34, chart 1402. Four charts = 5608 bytes. */
+#define PSYCH_NAME_LEN            21
+#define PSYCH_NODE_MAX            16
+#define PSYCH_LINE_MAX            16
+#define BAC_PSYCH_CHART_COUNT     4
+
+#define PSYCH_ROLE_NONE           0
+#define PSYCH_ROLE_OA             1   /* outside air */
+#define PSYCH_ROLE_RA             2   /* return air */
+#define PSYCH_ROLE_MA             3   /* mixed air */
+#define PSYCH_ROLE_SA             4   /* supply air */
+
+#define PSYCH_SRC_NONE            0
+#define PSYCH_SRC_MANUAL          1
+#define PSYCH_SRC_WEB             2
+#define PSYCH_SRC_DEVICE          3   /* T3000 point: panel + type + number */
+
+#define PSYCH_LINE_STRAIGHT       0
+#define PSYCH_LINE_COOL           1   /* cooling / dehumidification curve */
+#define PSYCH_LINE_REHEAT         2
+#define PSYCH_LINE_HEAT           3
+#define PSYCH_LINE_MIX            4
+
+#define PSYCH_MODE_NONE           0
+#define PSYCH_MODE_FREE_COOL      1
+#define PSYCH_MODE_COOLING        2
+#define PSYCH_MODE_DEHUM          3
+#define PSYCH_MODE_HEATING        4
+
+typedef struct
+{
+    uint8_t used;
+    uint8_t role;                 /* PSYCH_ROLE_* */
+    uint8_t temp_source;          /* PSYCH_SRC_* */
+    uint8_t hum_source;
+    char name[PSYCH_NAME_LEN];    /* "OUTSIDE AIR" */
+    int16_t dbt_c_x100;           /* dry-bulb deg C * 100 */
+    uint16_t rh_x10;              /* relative humidity * 10 */
+    uint16_t hum_ratio_x100;      /* g/kg * 100 */
+    uint16_t enthalpy_x10;        /* kJ/kg * 10 */
+    uint16_t airflow;
+    uint8_t color_r;
+    uint8_t color_g;
+    uint8_t color_b;
+    uint8_t node_size;
+    uint8_t show_name;
+    uint8_t temp_panel;
+    uint8_t temp_point_type;      /* ENUM_IN / ENUM_OUT / ENUM_VAR */
+    uint8_t temp_point_number;
+    uint8_t hum_panel;
+    uint8_t hum_point_type;
+    uint8_t hum_point_number;
+    uint8_t reserved[4];
+} Str_psych_node;                 /* 50 bytes */
+
+typedef struct
+{
+    uint8_t used;
+    uint8_t kind;                 /* PSYCH_LINE_* */
+    uint8_t show_name;
+    uint8_t prev_node;            /* index into Str_psychrometric_chart.nodes */
+    uint8_t next_node;
+    uint8_t thickness;
+    uint8_t color_r;
+    uint8_t color_g;
+    uint8_t color_b;
+    char name[PSYCH_NAME_LEN];    /* "COOL" */
+    uint8_t reserved[4];
+} Str_psych_line;                 /* 34 bytes */
+
+typedef struct
+{
+    uint8_t used;
+    uint8_t unit_si;              /* 1 = SI, 0 = IP */
+    uint8_t mode;                 /* PSYCH_MODE_* */
+    uint8_t edit_locked;          /* 1 = real time, 0 = edit */
+    char name[PSYCH_NAME_LEN];    /* air handler / chart name */
+    char title[PSYCH_NAME_LEN];
+    uint16_t pressure_kpa_x100;   /* 10133 = 101.33 kPa */
+    uint8_t comfort_min_c;
+    uint8_t comfort_max_c;
+    uint8_t comfort_min_rh;
+    uint8_t comfort_max_rh;
+    uint8_t node_count;
+    uint8_t line_count;
+    uint8_t reserved[4];
+    Str_psych_node nodes[PSYCH_NODE_MAX];
+    Str_psych_line lines[PSYCH_LINE_MAX];
+} Str_psychrometric_chart;        /* 1402 bytes */
+
 #pragma pack(pop)//»Ö¸´¶ÔÆë×´Ì¬ 
 
 #define JSON_COLOR_LENGTH 10
