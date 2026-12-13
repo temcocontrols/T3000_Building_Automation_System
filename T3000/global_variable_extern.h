@@ -1045,6 +1045,7 @@ extern vector < vector<Str_table_point> >		        g_analog_custmer_range;
 extern vector < vector<Str_variable_uint_point> >       g_variable_analog_unite;
 extern vector < vector<Str_Extio_point> >			    g_extio_config_data;
 extern vector < vector<Str_MSV> >					    g_msv_data;
+extern vector < vector<Str_psychrometric_chart> >       g_psych_chart_data;
 extern byte	gp_DayState[256][8][ANNUAL_CODE_SIZE];
 extern byte	g_DayState[8][ANNUAL_CODE_SIZE]; 
 
@@ -1095,6 +1096,7 @@ extern vector <Str_table_point> m_analog_custmer_range;
 extern vector <Str_variable_uint_point> m_variable_analog_unite;
 extern vector <Str_Extio_point> m_extio_config_data;
 extern vector <Str_MSV> m_msv_data;
+extern vector <Str_psychrometric_chart> m_psych_chart_data;
 extern vector <int>  m_Input_data_instance;
 extern vector <int>  m_Output_data_instance;
 extern vector <int>  m_Variable_data_instance;

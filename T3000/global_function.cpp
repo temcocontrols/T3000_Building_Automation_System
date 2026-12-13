@@ -11603,6 +11603,21 @@ int LoadBacnetBinaryFile(int write_to_device,LPCTSTR tem_read_path)
                 }
             }
 
+            if (ntemp_version >= 9)	//第9版中新增的 psychrometric chart
+            {
+                int psych_bytes = BAC_PSYCH_CHART_COUNT * (int)sizeof(Str_psychrometric_chart);
+                if ((int)(dwFileLen - (temp_point - pBuf)) >= psych_bytes)
+                {
+                    if ((int)m_psych_chart_data.size() < BAC_PSYCH_CHART_COUNT)
+                        m_psych_chart_data.resize(BAC_PSYCH_CHART_COUNT);
+                    for (int i = 0; i < BAC_PSYCH_CHART_COUNT; i++)
+                    {
+                        memcpy(&m_psych_chart_data.at(i), temp_point, sizeof(Str_psychrometric_chart));
+                        temp_point = temp_point + sizeof(Str_psychrometric_chart);
+                    }
+                }
+            }
+
 		}
 
 
@@ -12698,6 +12713,302 @@ values(%d,%d,'%s')"), device_serialnumber, 	temp_programtext_db.Program_index,  
 			return 1;
 }
 char pBuf[200000];
+
+typedef char psych_node_size_ok[(sizeof(Str_psych_node) == 50) ? 1 : -1];
+typedef char psych_line_size_ok[(sizeof(Str_psych_line) == 34) ? 1 : -1];
+typedef char psych_chart_size_ok[(sizeof(Str_psychrometric_chart) == 1402) ? 1 : -1];
+
+static CStringA PsychJsonText(const char* src)
+{
+    char buf[PSYCH_NAME_LEN + 1];
+    memset(buf, 0, sizeof(buf));
+    if (src)
+        memcpy(buf, src, PSYCH_NAME_LEN);
+    CStringA out;
+    for (int i = 0; i < PSYCH_NAME_LEN && buf[i] != 0; i++)
+    {
+        unsigned char c = (unsigned char)buf[i];
+        if (c == '\\' || c == '"')
+        {
+            out += '\\';
+            out += (char)c;
+        }
+        else if (c >= 0x20)
+            out += (char)c;
+    }
+    return out;
+}
+
+static CStringA PsychSqlText(const char* src)
+{
+    char buf[PSYCH_NAME_LEN + 1];
+    memset(buf, 0, sizeof(buf));
+    if (src)
+        memcpy(buf, src, PSYCH_NAME_LEN);
+    CStringA out;
+    for (int i = 0; i < PSYCH_NAME_LEN && buf[i] != 0; i++)
+    {
+        unsigned char c = (unsigned char)buf[i];
+        if (c == '\'')
+            out += "''";
+        else if (c >= 0x20)
+            out += (char)c;
+    }
+    return out;
+}
+
+static const char* PsychRoleName(uint8_t role)
+{
+    switch (role)
+    {
+    case PSYCH_ROLE_OA: return "OA";
+    case PSYCH_ROLE_RA: return "RA";
+    case PSYCH_ROLE_MA: return "MA";
+    case PSYCH_ROLE_SA: return "SA";
+    default: return "NONE";
+    }
+}
+
+static const char* PsychSourceName(uint8_t source)
+{
+    switch (source)
+    {
+    case PSYCH_SRC_MANUAL: return "manual";
+    case PSYCH_SRC_WEB: return "web";
+    case PSYCH_SRC_DEVICE: return "device";
+    default: return "none";
+    }
+}
+
+static const char* PsychLineKindName(uint8_t kind)
+{
+    switch (kind)
+    {
+    case PSYCH_LINE_COOL: return "cool";
+    case PSYCH_LINE_REHEAT: return "reheat";
+    case PSYCH_LINE_HEAT: return "heat";
+    case PSYCH_LINE_MIX: return "mix";
+    default: return "straight";
+    }
+}
+
+static const char* PsychModeName(uint8_t mode)
+{
+    switch (mode)
+    {
+    case PSYCH_MODE_FREE_COOL: return "free_cooling";
+    case PSYCH_MODE_COOLING: return "cooling";
+    case PSYCH_MODE_DEHUM: return "dehumidification";
+    case PSYCH_MODE_HEATING: return "heating";
+    default: return "none";
+    }
+}
+
+/* 192.168.0.3 is the office Postgres host. A short connect is enough to know
+   whether the pending SQL can be applied; this build does not send a login. */
+static int PsychOfficePostgresReachable()
+{
+    WSADATA wsaData;
+    if (::WSAStartup(MAKEWORD(2, 2), &wsaData) != 0)
+        return 0;
+    SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET)
+    {
+        ::WSACleanup();
+        return 0;
+    }
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+    sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(5432);
+    addr.sin_addr.s_addr = inet_addr("192.168.0.3");
+    ::connect(s, (sockaddr*)&addr, sizeof(addr));
+    fd_set wf;
+    FD_ZERO(&wf);
+    FD_SET(s, &wf);
+    timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 400000;
+    int open = 0;
+    if (::select(0, NULL, &wf, NULL, &tv) > 0)
+    {
+        int err = 0;
+        int len = sizeof(err);
+        getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len);
+        open = (err == 0) ? 1 : 0;
+    }
+    ::closesocket(s);
+    ::WSACleanup();
+    return open;
+}
+
+static void PsychWriteMirrorFile(const CString& path, const CStringA& body)
+{
+    CFile file;
+    if (!file.Open(path, CFile::modeCreate | CFile::modeWrite | CFile::typeBinary))
+        return;
+    file.Write((const char*)body, (UINT)body.GetLength());
+    file.Close();
+}
+
+/* Local repo copy of the same chart block. Applied to 192.168.0.3 when the
+   office link is up: psql -h 192.168.0.3 -p 5432 -d t3000 -f <serial>.sql */
+static void WritePsychChartLocalMirror(const CString& progPath)
+{
+    if (g_strExePth.IsEmpty())
+        return;
+    CString root = g_strExePth + _T("Database\\psychrometric\\");
+    CreateDirectory(g_strExePth + _T("Database"), NULL);
+    CreateDirectory(root, NULL);
+    CreateDirectory(root + _T("local"), NULL);
+    CreateDirectory(root + _T("pending"), NULL);
+
+    unsigned int serial = Device_Basic_Setting.reg.n_serial_number;
+    if (serial == 0)
+        serial = g_selected_serialnumber;
+
+    int office = PsychOfficePostgresReachable();
+    CStringA json;
+    CStringA sql;
+    json = "{\n";
+    json += "  \"store\": \"local-repo\",\n";
+    json += "  \"office_postgres\": \"192.168.0.3:5432\",\n";
+    json += "  \"office_database\": \"t3000\",\n";
+    json += "  \"office_schema\": \"psychrometric\",\n";
+    json.AppendFormat("  \"office_reachable\": %s,\n", office ? "true" : "false");
+    json.AppendFormat("  \"serial_number\": %u,\n", serial);
+    json += "  \"charts\": [\n";
+
+    sql = "-- pending upsert for 192.168.0.3 database t3000, schema psychrometric\n";
+    sql.AppendFormat("-- office_reachable=%d\n", office);
+    sql += "BEGIN;\n";
+
+    int chart_n = (int)m_psych_chart_data.size();
+    if (chart_n > BAC_PSYCH_CHART_COUNT)
+        chart_n = BAC_PSYCH_CHART_COUNT;
+    for (int c = 0; c < chart_n; c++)
+    {
+        const Str_psychrometric_chart& chart = m_psych_chart_data.at(c);
+        if (c)
+            json += ",\n";
+        json += "    {\n";
+        json.AppendFormat("      \"index\": %d,\n", c);
+        json.AppendFormat("      \"used\": %u,\n", chart.used);
+        json.AppendFormat("      \"name\": \"%s\",\n", (const char*)PsychJsonText(chart.name));
+        json.AppendFormat("      \"title\": \"%s\",\n", (const char*)PsychJsonText(chart.title));
+        json.AppendFormat("      \"unit_si\": %u,\n", chart.unit_si);
+        json.AppendFormat("      \"mode\": \"%s\",\n", PsychModeName(chart.mode));
+        json.AppendFormat("      \"edit_locked\": %u,\n", chart.edit_locked);
+        json.AppendFormat("      \"pressure_kpa\": %.2f,\n", chart.pressure_kpa_x100 / 100.0);
+        json.AppendFormat("      \"comfort_min_c\": %u,\n", chart.comfort_min_c);
+        json.AppendFormat("      \"comfort_max_c\": %u,\n", chart.comfort_max_c);
+        json.AppendFormat("      \"comfort_min_rh\": %u,\n", chart.comfort_min_rh);
+        json.AppendFormat("      \"comfort_max_rh\": %u,\n", chart.comfort_max_rh);
+        json += "      \"nodes\": [\n";
+
+        sql.AppendFormat(
+            "INSERT INTO psychrometric.chart (serial_number, chart_index, used, name, title, unit_si, mode, edit_locked, pressure_kpa, comfort_min_c, comfort_max_c, comfort_min_rh, comfort_max_rh)\n"
+            "VALUES (%u, %d, %s, '%s', '%s', %s, %u, %s, %.2f, %u, %u, %u, %u)\n"
+            "ON CONFLICT (serial_number, chart_index) DO UPDATE SET used = EXCLUDED.used, name = EXCLUDED.name, title = EXCLUDED.title, unit_si = EXCLUDED.unit_si, mode = EXCLUDED.mode, edit_locked = EXCLUDED.edit_locked, pressure_kpa = EXCLUDED.pressure_kpa, comfort_min_c = EXCLUDED.comfort_min_c, comfort_max_c = EXCLUDED.comfort_max_c, comfort_min_rh = EXCLUDED.comfort_min_rh, comfort_max_rh = EXCLUDED.comfort_max_rh, updated_at = now();\n",
+            serial, c, chart.used ? "true" : "false",
+            (const char*)PsychSqlText(chart.name), (const char*)PsychSqlText(chart.title),
+            chart.unit_si ? "true" : "false", chart.mode, chart.edit_locked ? "true" : "false",
+            chart.pressure_kpa_x100 / 100.0,
+            chart.comfort_min_c, chart.comfort_max_c, chart.comfort_min_rh, chart.comfort_max_rh);
+
+        int node_n = chart.node_count;
+        if (node_n > PSYCH_NODE_MAX)
+            node_n = PSYCH_NODE_MAX;
+        int node_written = 0;
+        for (int n = 0; n < PSYCH_NODE_MAX; n++)
+        {
+            const Str_psych_node& node = chart.nodes[n];
+            if (!node.used && n >= node_n)
+                continue;
+            if (node_written)
+                json += ",\n";
+            node_written++;
+            json += "        {\n";
+            json.AppendFormat("          \"index\": %d,\n", n);
+            json.AppendFormat("          \"used\": %u,\n", node.used);
+            json.AppendFormat("          \"role\": \"%s\",\n", PsychRoleName(node.role));
+            json.AppendFormat("          \"name\": \"%s\",\n", (const char*)PsychJsonText(node.name));
+            json.AppendFormat("          \"temp_source\": \"%s\",\n", PsychSourceName(node.temp_source));
+            json.AppendFormat("          \"hum_source\": \"%s\",\n", PsychSourceName(node.hum_source));
+            json.AppendFormat("          \"dbt_c\": %.2f,\n", node.dbt_c_x100 / 100.0);
+            json.AppendFormat("          \"rh\": %.1f,\n", node.rh_x10 / 10.0);
+            json.AppendFormat("          \"hum_ratio_g_per_kg\": %.2f,\n", node.hum_ratio_x100 / 100.0);
+            json.AppendFormat("          \"enthalpy_kj_per_kg\": %.1f,\n", node.enthalpy_x10 / 10.0);
+            json.AppendFormat("          \"airflow\": %u,\n", node.airflow);
+            json.AppendFormat("          \"show_name\": %u,\n", node.show_name);
+            json.AppendFormat("          \"temp_point\": {\"panel\": %u, \"type\": %u, \"number\": %u},\n", node.temp_panel, node.temp_point_type, node.temp_point_number);
+            json.AppendFormat("          \"hum_point\": {\"panel\": %u, \"type\": %u, \"number\": %u}\n", node.hum_panel, node.hum_point_type, node.hum_point_number);
+            json += "        }";
+
+            sql.AppendFormat(
+                "INSERT INTO psychrometric.node (serial_number, chart_index, node_index, used, role, name, temp_source, hum_source, dbt_c, rh, hum_ratio_g_per_kg, enthalpy_kj_per_kg, airflow, color_r, color_g, color_b, node_size, show_name, temp_panel, temp_point_type, temp_point_number, hum_panel, hum_point_type, hum_point_number)\n"
+                "VALUES (%u, %d, %d, %s, %u, '%s', %u, %u, %.2f, %.1f, %.2f, %.1f, %u, %u, %u, %u, %u, %s, %u, %u, %u, %u, %u, %u)\n"
+                "ON CONFLICT (serial_number, chart_index, node_index) DO UPDATE SET used = EXCLUDED.used, role = EXCLUDED.role, name = EXCLUDED.name, temp_source = EXCLUDED.temp_source, hum_source = EXCLUDED.hum_source, dbt_c = EXCLUDED.dbt_c, rh = EXCLUDED.rh, hum_ratio_g_per_kg = EXCLUDED.hum_ratio_g_per_kg, enthalpy_kj_per_kg = EXCLUDED.enthalpy_kj_per_kg, airflow = EXCLUDED.airflow, color_r = EXCLUDED.color_r, color_g = EXCLUDED.color_g, color_b = EXCLUDED.color_b, node_size = EXCLUDED.node_size, show_name = EXCLUDED.show_name, temp_panel = EXCLUDED.temp_panel, temp_point_type = EXCLUDED.temp_point_type, temp_point_number = EXCLUDED.temp_point_number, hum_panel = EXCLUDED.hum_panel, hum_point_type = EXCLUDED.hum_point_type, hum_point_number = EXCLUDED.hum_point_number;\n",
+                serial, c, n, node.used ? "true" : "false", node.role, (const char*)PsychSqlText(node.name),
+                node.temp_source, node.hum_source,
+                node.dbt_c_x100 / 100.0, node.rh_x10 / 10.0, node.hum_ratio_x100 / 100.0, node.enthalpy_x10 / 10.0,
+                node.airflow, node.color_r, node.color_g, node.color_b, node.node_size,
+                node.show_name ? "true" : "false",
+                node.temp_panel, node.temp_point_type, node.temp_point_number,
+                node.hum_panel, node.hum_point_type, node.hum_point_number);
+        }
+        json += "\n      ],\n      \"lines\": [\n";
+
+        int line_n = chart.line_count;
+        if (line_n > PSYCH_LINE_MAX)
+            line_n = PSYCH_LINE_MAX;
+        int line_written = 0;
+        for (int n = 0; n < PSYCH_LINE_MAX; n++)
+        {
+            const Str_psych_line& line = chart.lines[n];
+            if (!line.used && n >= line_n)
+                continue;
+            if (line_written)
+                json += ",\n";
+            line_written++;
+            json += "        {\n";
+            json.AppendFormat("          \"index\": %d,\n", n);
+            json.AppendFormat("          \"used\": %u,\n", line.used);
+            json.AppendFormat("          \"kind\": \"%s\",\n", PsychLineKindName(line.kind));
+            json.AppendFormat("          \"name\": \"%s\",\n", (const char*)PsychJsonText(line.name));
+            json.AppendFormat("          \"show_name\": %u,\n", line.show_name);
+            json.AppendFormat("          \"prev_node\": %u,\n", line.prev_node);
+            json.AppendFormat("          \"next_node\": %u,\n", line.next_node);
+            json.AppendFormat("          \"thickness\": %u\n", line.thickness);
+            json += "        }";
+
+            sql.AppendFormat(
+                "INSERT INTO psychrometric.process_line (serial_number, chart_index, line_index, used, kind, name, show_name, prev_node, next_node, thickness, color_r, color_g, color_b)\n"
+                "VALUES (%u, %d, %d, %s, %u, '%s', %s, %u, %u, %u, %u, %u, %u)\n"
+                "ON CONFLICT (serial_number, chart_index, line_index) DO UPDATE SET used = EXCLUDED.used, kind = EXCLUDED.kind, name = EXCLUDED.name, show_name = EXCLUDED.show_name, prev_node = EXCLUDED.prev_node, next_node = EXCLUDED.next_node, thickness = EXCLUDED.thickness, color_r = EXCLUDED.color_r, color_g = EXCLUDED.color_g, color_b = EXCLUDED.color_b;\n",
+                serial, c, n, line.used ? "true" : "false", line.kind, (const char*)PsychSqlText(line.name),
+                line.show_name ? "true" : "false", line.prev_node, line.next_node, line.thickness,
+                line.color_r, line.color_g, line.color_b);
+        }
+        json += "\n      ]\n    }";
+    }
+    json += "\n  ]\n}\n";
+    sql += "COMMIT;\n";
+
+    CString serialName;
+    serialName.Format(_T("%u"), serial);
+    PsychWriteMirrorFile(root + _T("local\\") + serialName + _T(".psych.json"), json);
+    PsychWriteMirrorFile(root + _T("pending\\") + serialName + _T(".sql"), sql);
+
+    CString beside = progPath;
+    int dot = beside.ReverseFind(_T('.'));
+    if (dot > 0)
+        beside = beside.Left(dot);
+    PsychWriteMirrorFile(beside + _T(".psych.json"), json);
+}
+
 //杜帆Save
 void SaveBacnetBinaryFile(CString &SaveConfigFilePath)
 {
@@ -12852,6 +13163,22 @@ void SaveBacnetBinaryFile(CString &SaveConfigFilePath)
         memcpy(temp_point, &m_Schedual_time_flag.at(i), sizeof(Str_schedual_time_flag));
         temp_point = temp_point + sizeof(Str_schedual_time_flag);
     }
+
+    //version 9 新增 psychrometric chart（inputs / outputs / graphics 之后的同一条 prog）
+    {
+        int psych_bytes = BAC_PSYCH_CHART_COUNT * (int)sizeof(Str_psychrometric_chart);
+        if ((temp_point - original_point) + psych_bytes < (int)sizeof(pBuf))
+        {
+            if ((int)m_psych_chart_data.size() < BAC_PSYCH_CHART_COUNT)
+                m_psych_chart_data.resize(BAC_PSYCH_CHART_COUNT);
+            pBuf[2] = 0x09;
+            for (int i = 0; i < BAC_PSYCH_CHART_COUNT; i++)
+            {
+                memcpy(temp_point, &m_psych_chart_data.at(i), sizeof(Str_psychrometric_chart));
+                temp_point = temp_point + sizeof(Str_psychrometric_chart);
+            }
+        }
+    }
     // BAC_EXTIO_COUNT
 
     int write_length = temp_point - original_point;
@@ -12869,6 +13196,7 @@ void SaveBacnetBinaryFile(CString &SaveConfigFilePath)
     DWORD dWrites;
     WriteFile(hFile, pBuf, write_length, &dWrites, NULL);
     CloseHandle(hFile);
+    WritePsychChartLocalMirror(SaveConfigFilePath);
     //if(pBuf)
     //	delete pBuf;
 }
@@ -17652,6 +17980,7 @@ void Initial_All_Point()
     m_user_login_data.clear();
     m_tatat_schedule_data.clear();
     m_msv_data.clear();
+    m_psych_chart_data.clear();
     m_Input_data_instance.clear();
     m_Output_data_instance.clear();
     m_backbround_data.clear();
@@ -17847,6 +18176,16 @@ void Initial_All_Point()
         Str_MSV temp_msv_point = { 0 };
         memset(&temp_msv_point, 0, sizeof(Str_MSV));
         m_msv_data.push_back(temp_msv_point);
+    }
+
+    for (int i = 0; i < BAC_PSYCH_CHART_COUNT; i++)
+    {
+        Str_psychrometric_chart temp_chart;
+        memset(&temp_chart, 0, sizeof(temp_chart));
+        temp_chart.unit_si = 1;
+        temp_chart.edit_locked = 1;
+        temp_chart.pressure_kpa_x100 = 10133;
+        m_psych_chart_data.push_back(temp_chart);
     }
     memset(&Device_Basic_Setting, 0, sizeof(Str_Setting_Info));
 
@@ -18361,6 +18700,22 @@ int LoadAllOnlinePanelBacnetBinaryFile(LPCTSTR tem_read_path,unsigned char npane
             {
                 memcpy(&g_Schedual_time_flag[npanel].at(i), temp_point, sizeof(Str_schedual_time_flag));
                 temp_point = temp_point + sizeof(Str_schedual_time_flag);
+            }
+
+            if (ntemp_version >= 9)
+            {
+                int psych_bytes = BAC_PSYCH_CHART_COUNT * (int)sizeof(Str_psychrometric_chart);
+                if ((int)(dwFileLen - (temp_point - pBuf)) >= psych_bytes
+                    && npanel < g_psych_chart_data.size())
+                {
+                    if ((int)g_psych_chart_data[npanel].size() < BAC_PSYCH_CHART_COUNT)
+                        g_psych_chart_data[npanel].resize(BAC_PSYCH_CHART_COUNT);
+                    for (int i = 0; i < BAC_PSYCH_CHART_COUNT; i++)
+                    {
+                        memcpy(&g_psych_chart_data[npanel].at(i), temp_point, sizeof(Str_psychrometric_chart));
+                        temp_point = temp_point + sizeof(Str_psychrometric_chart);
+                    }
+                }
             }
 #endif
         
