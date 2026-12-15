@@ -1,6 +1,6 @@
 //{{NO_DEPENDENCIES}}
-// Microsoft Visual C++ generated include file.
-// Used by T3000.rc
+// Microsoft Visual C++ 生成的包含文件。
+// 供 T3000.rc 使用
 //
 #define IDCANCEL2                       3
 #define IDCWRITEONE                     3
@@ -899,6 +899,7 @@
 #define IDC_DATETIMEPICKER2             1160
 #define IDC_CHECK119                    1160
 #define IDC_SPSET4_PID3                 1160
+#define IDC_EXITBUTTON2                 1160
 #define IDC_ALLCHECK                    1161
 #define IDC_CHECK120                    1161
 #define IDC_CONFIGBUTTON                1162
@@ -2901,8 +2902,8 @@
 #define IDC_BUTTON_GSM_CLOSE            2808
 #define IDC_BTN_GSM_SIM1                2809
 #define IDC_BTN_GSM_SIM2                2810
-#define IDC_STATIC_GSM_NO_SIM           2811
 #define IDC_BUTTON_MQTT_CONFIG          2810
+#define IDC_STATIC_GSM_NO_SIM           2811
 #define IDC_BUTTON_SNMP_CONFIG          2811
 #define IDC_CHECK_ENABLE_MQTT           2812
 #define IDC_EDIT_MQTT_BROKER            2813
@@ -2927,6 +2928,7 @@
 #define IDC_BUTTON_WRITE_SNMP_CFG       2832
 #define IDC_BUTTON_CANCEL_SNMP_CFG      2833
 #define IDC_STATIC_SNMP_STATUS          2834
+#define IDC_CHECK_IGNORE_SERIAL_PORT    2835
 #define IDC_STATIC_REMOTE_PORT_WARNING  2996
 #define IDC_CHECK_REMOTE_PORT_WARNING   2997
 #define IDC_STATIC_IGNORE_TEXT          2998
@@ -3510,12 +3512,12 @@
 #define IDC_STATIC_IP_PORT              60047
 
 // Next default values for new objects
-//
+// 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        811
 #define _APS_NEXT_COMMAND_VALUE         34093
-#define _APS_NEXT_CONTROL_VALUE         2835
+#define _APS_NEXT_CONTROL_VALUE         2836
 #define _APS_NEXT_SYMED_VALUE           320
 #endif
 #endif

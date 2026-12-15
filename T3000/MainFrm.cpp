@@ -3889,6 +3889,18 @@ void CMainFrame::OnScanDevice()
         AfxMessageBox(_T("Please Select a main building first."));
         return;
     }
+    // 工具栏用 SendMessage 发 ID_SCAN。结果对话框的消息循环还在这条命令里面，
+    // 再进一次会把正在用的扫描器删掉，调试器仍停在 CFrameWndEx::OnCommand。
+    static bool s_inScanDevice = false;
+    if (s_inScanDevice)
+        return;
+    struct ScanDeviceScope
+    {
+        bool* pFlag;
+        ScanDeviceScope(bool* p) : pFlag(p) { *pFlag = true; }
+        ~ScanDeviceScope() { *pFlag = false; }
+    } guard(&s_inScanDevice);
+
     m_bScanFinished=FALSE;
     m_bScanALL=FALSE;
     g_bPauseMultiRead=TRUE;
