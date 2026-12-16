@@ -158,7 +158,7 @@ DEVICE drawing hooks already present: `data-channel`, `data-lamp`, `data-rocker`
 ## 8. States, errors, writes
 
 - `resolving type` → spinner "Reading device type…"
-- unknown model → GenericFaceplate
+- unknown / unresolved model → fallback card ("device type could not be resolved")
 - offline → dimmed canvas + timestamp (`.canvasOffline` already)
 - FFI timeout → keep DB values + non-blocking notice
 - rocker click → same write path as Outputs page (FFI Action 16 + `PUT`), read-only when not
@@ -199,7 +199,7 @@ DEVICE drawing hooks already present: `data-channel`, `data-lamp`, `data-rocker`
 | Poll | 10 s while mounted and online; skipped offline / sub-device, stopped on unmount and device switch. |
 | ESP32 split | `doCount = min(model.doCount, max_out)`, `aoCount = max_out - doCount`. |
 | Fallback model | product class id (`PM_*`) → product-name pattern; settings read failure keeps it and shows a notice. |
-| Generic faceplate | channel pills grouped Inputs / Digital outputs / Analog outputs; DO pills clickable. |
+| One default layout | Every model draws the T3-BB faceplate; the model's counts set the number of UI / DO / AO rows and tag cells (row gap tightens above 32 UI / 24 out rows). |
 
 ## 12. Port activity (TX / RX lamps)
 
@@ -230,3 +230,31 @@ Source: the MISC health block — Action 17 / entryType 96 (`T3Transport.getDevi
 The point poll reads only the model's own rows via `RefreshOptions.endIndex`:
 `input 0..inCount-1`, `output 0..doCount+aoCount-1` (T3-BB: IN 0..31, OUT 0..23) instead
 of the fixed 0..127 / 0..63 ranges.
+
+## 14. Binding diagnostics (Home → right panel top)
+
+The hero state panel shows a **Binding** block so the resolution can be checked by eye:
+
+| Row | Content |
+|---|---|
+| Type | `mini_type 31 (TSTAT11) · fw 6.3 · max_in / max_out` when the settings block was read; otherwise `settings failed · class 88 PM_ESP32_T3_SERIES · name "T3Controller"` |
+| Model | `TSTAT11 · 10 UI / 5 DO / 2 AO`; or `unresolved → default T3-BB · 32 UI / 12 DO / 12 AO` |
+| Map | `UI1..UI10 → IN1..IN10 · DO1..DO5 → OUT1..OUT5 · AO1..AO2 → OUT6..OUT7` |
+| Points | `IN 64 rows (0..63) · OUT 64 rows (0..63) · matched 17/17` |
+| Why | the resolution detail: which rule matched, or what was read and why nothing matched → default T3-BB layout |
+| Read | last update time, offline / reading / loading flags, read error |
+
+**Resolution rules** (in order): `mini_type` from settings → `product_class_id` (`PM_*`) → product-name pattern → **default T3-BB counts** (`isFallback`).
+When the type is unresolved the faceplate still draws the default T3-BB layout (32 UI / 12 DO / 12 AO)
+and binds whatever rows exist; the chip reads `Unresolved` and the Channels tile says `default layout`.
+
+**Hover (`title`) on each row** shows the raw evidence:
+- Type: `productName`, `productClassId` (+ `PM_*` constant and family note), `nameShowOnTree`,
+  `showLabelName`, the settings-read target (`panel` / `object`) and result, then
+  `mini_type`, `fw`, `max_in` / `max_out` when read.
+- Model / Why: the rule and its detail (`class 88 PM_ESP32_T3_SERIES (ESP32 T3 series — several
+  sub-models...)`, `name "T3Controller" matched no pattern` …).
+- Points: rows + index ranges + matched channels; `—` means no reading / no point row.
+- Read: last update, online/loading/reading flags and the full error text.
+
+Fields come from `useDeviceFaceplate().diagnostics` (`FaceplateDiagnostics`).

@@ -46,8 +46,7 @@ This document is updated after each phase.
 | `src/t3-react/shared/hooks/useDevicePoints.ts` (new) | DB rows first (`input-points` / `output-points`), then `PanelDataRefreshService.refreshFromDevice` input + output, re-read rows, poll every 10 s while mounted + online; offline keeps rows; sub-devices show DB rows only; `patchOutput` for optimistic writes. |
 | `src/t3-react/shared/hooks/useDeviceFaceplate.ts` (new) | The binding state machine: model → channel map → states → `outputsOn` / `outputsTotal`, `toggleOutput` (throws with the read-only reason), combined `refresh`. |
 | `src/t3-react/features/dashboard/components/DeviceFaceplate.tsx` | Bound drawing: dynamic channel rows from the model, lamp on/alarm classes, rocker knob MAN-OFF/AUTO/MAN-ON from `hwSwitchStatus` + click/keyboard toggle (locked when not writable), 2 tag columns × ⌈channels/2⌉ cells carrying `fullLabel → label → id`, LCD/footer/badges from the model, RUN/ERR LEDs. |
-| `src/t3-react/features/dashboard/components/GenericFaceplate.tsx` + `.module.css` (new) | Fallback drawing for every model without dedicated art: channel pills (lamp, id, label, value), DO pills clickable. |
-| `src/t3-react/features/dashboard/components/FaceplateHost.tsx` (new) | Layout registry: `T3-BB` → `DeviceFaceplate`, everything else → `GenericFaceplate`. |
+| `src/t3-react/features/dashboard/components/FaceplateHost.tsx` (new) | Draws the default T3-BB faceplate for every model (the separate generic panel was later removed — see Phase 5). |
 | `src/t3-react/features/dashboard/components/DeviceHero.tsx` | Wired to `useDeviceFaceplate`; live tiles (Channels, Outputs ON, Last update), read-failure notice, rocker writes with status-bar messages + read-only warnings, page-refresh hook. |
 | `src/t3-react/features/dashboard/pages/DashboardPage.tsx` | Passes `writesBlocked` (sync health) to the hero. |
 | `src/t3-react/shared/services/faceplateRegistry.ts` | Reduced to a deprecated wrapper over `resolveDeviceModelFromRecord`. |
@@ -62,7 +61,7 @@ This document is updated after each phase.
 | D10 | Tag cells show `fullLabel → label → channel id`, one cell per channel. |
 | D13 | Virtual devices use the same path (no `(VD)` special case). |
 | D15 | Poll every 10 s while mounted + online. |
-| D16 | Generic faceplate = grouped channel pills. |
+| D16 | Resolved — no separate generic faceplate; every model draws the T3-BB layout with its own channel counts. |
 | D19 | AO read-only in v1; only DO rockers write. |
 
 ## Phase 4 — finishing touches
@@ -72,13 +71,34 @@ This document is updated after each phase.
 | `src/t3-react/shared/services/devicePortActivityApi.ts` (new) | MISC health read (Action 17 / entryType 96): validates the block markers (`0x55`, `0xff`, `0x55`) and parses `com_rx[3]` / `com_tx[3]` / `collision` / `packet_error` / `timeout` at bytes 147–188. Returns null when the device does not report the health layout (current firmware copies the settings block — see `04-binding-design.md §12`). |
 | `src/t3-react/shared/hooks/useDevicePortActivity.ts` (new) | 30 s poll while online; lit lamps from counter deltas; 60 s back-off when the block is unavailable; reset on device switch. |
 | `src/t3-react/features/dashboard/components/DeviceFaceplate.tsx` | Port TX/RX lamps bound (ETH1 = link, COM1–3 = counters, USB none) with counter tooltips; brand area shows the unit's own label (`productName` → tree label → model) with adaptive font size; alarm lamps blink. |
-| `src/t3-react/features/dashboard/components/GenericFaceplate.module.css` | Alarm lamp blink. |
+| ~~`GenericFaceplate.module.css`~~ | Removed with the generic faceplate (Phase 5). |
 | `src/t3-react/shared/services/panelDataRefreshService.ts` | `RefreshOptions.endIndex` — full refresh can stop at the model's channel count. |
 | `src/t3-react/shared/hooks/useDevicePoints.ts` | `inputEndIndex` / `outputEndIndex` options, passed to the refresh; no extra effect deps (refs). |
 | `src/t3-react/shared/hooks/useDeviceFaceplate.ts` | Computes the end indexes from the model, exposes `portActivity`. |
 | `src/t3-react/features/dashboard/components/FaceplateHost.tsx`, `DeviceHero.tsx` | Pass `portActivity` through. |
 | `src/t3-react/shared/services/deviceModel.ts` | Labels aligned with `Getminitypename`; `getMiniTypeDisplayName(miniType)` (incl. `(Asix)` for 1–4). |
 | `src/t3-react/features/settings/services/settingsRefreshApi.ts` | Dropped the two wrong `mini_type` name maps; `MiniTypeName` and the parse logs use `getMiniTypeDisplayName`. |
+
+## Phase 5 — diagnostics + single default layout
+
+| File | What |
+|---|---|
+| `src/t3-react/shared/hooks/useDeviceModel.ts` | Returns `typeInfo` (the raw settings bytes actually read). |
+| `src/t3-react/shared/hooks/useDeviceFaceplate.ts` | `diagnostics` — model source, mini_type + display name, fw, max_in/max_out, class/name, model counts, channel-map summary, rows + index range, matched channels, last update, flags, error. |
+| `src/t3-react/shared/services/deviceModel.ts` | `describeChannelMap(model)` ("UI1..UI10 → IN1..IN10 · DO1..DO5 → OUT1..OUT5 · AO1..AO2 → OUT6..OUT7"). |
+| `src/t3-react/shared/services/faceplateBinding.ts` | `summarisePointRows(rows, pointType)` → count + index range. |
+| `src/t3-react/features/dashboard/components/DeviceHero.tsx` + `.module.css` | **Binding** block at the top of the state panel (Type / Model / Map / Points / Read). |
+| `src/t3-react/features/dashboard/components/GenericFaceplate.tsx` + `.module.css` | Removed — every model now draws the T3-BB faceplate with its own channel counts (row gap tightens when a model has more rows than the T3-BB slot). |
+| `DeviceFaceplate.tsx` | Tag cells no longer print the channel id twice when the point has no label. |
+
+## Phase 6 — resolution rules, fallback drawing, diagnostics hover
+
+| File | What |
+|---|---|
+| `src/t3-react/shared/services/deviceModel.ts` | `matchDeviceModel` returns the rule (`mini_type` / `product_class` / `name`); `PRODUCT_CLASS_INFO` + `getProductClassInfo` (`PM_*` names + family notes); `DEFAULT_FALLBACK_MODEL` (T3-BB counts, `isFallback: true`). |
+| `src/t3-react/shared/hooks/useDeviceModel.ts` | Returns `resolution { rule, detail, isFallback }` + `attempt { tried, ok, error, panelId, objectInstance }`; unresolved falls back to the default T3-BB model instead of null. |
+| `src/t3-react/shared/hooks/useDeviceFaceplate.ts` | Diagnostics gain `rule`, `detail`, `isFallback`, `productClassLabel/Note`, `nameShowOnTree`, `showLabelName`, settings attempt + target. |
+| `src/t3-react/features/dashboard/components/DeviceHero.tsx` | Binding block adds the **Why** row, hover text on every row (raw fields, settings target/result, error), `Unresolved` chip + `default layout` tile text, cache-aware read-failure notice. |
 
 ### Not verified by a test run
 

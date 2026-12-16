@@ -34,12 +34,14 @@ Tracking home for the T3 controller faceplate ("virtual device") feature
 | R8 | Lamp / rocker / tag-column binding to point rows | `04-binding-design.md §5-6` | `shared/services/faceplateBinding.ts`, `useDevicePoints.ts`, `useDeviceFaceplate.ts` | Done |
 | R9 | Poll while mounted; offline keeps last values dimmed | `04-binding-design.md §5` | `useDevicePoints.ts` (10 s poll), `DeviceFaceplate` offline dim | Done |
 | R10 | Rocker click writes output (same path as Outputs page) + read-only state | `04-binding-design.md §7` | `shared/services/outputWriteService.ts`, `DeviceFaceplate` | Done |
-| R11 | Generic faceplate for models without art | `04-binding-design.md §8` | `dashboard/components/GenericFaceplate.tsx`, `FaceplateHost.tsx` | Done |
+| R11 | All models draw the same default faceplate layout (T3-BB drawing, rows from the model's channel counts) | `04-binding-design.md §7-8` | `FaceplateHost.tsx` → `DeviceFaceplate.tsx` | Done |
 | R12 | Tag columns show user labels | `04-binding-design.md §5` | `DeviceFaceplate` tag columns (2 × ⌈channels/2⌉ cells) | Done |
 | R13 | Works for virtual devices `(VD)` | `04-binding-design.md §8` | device list + model resolution (no special-casing) | Done (uses the same path) |
 | R14 | Hero state tiles (Outputs ON, Last update) | `03-ui-design.md §1`, `04-binding-design.md §5` | `DeviceHero.tsx` | Done |
 | R15 | Port TX/RX lamps bound to the device health counters | `04-binding-design.md §12` | `devicePortActivityApi.ts`, `useDevicePortActivity.ts`, `DeviceFaceplate` | Done (ETH1 = link, COM1–3 = MISC counters, USB none) |
 | R16 | Machine label on the drawing (not the T3000 logo) | `01-requirements.md §2` | `DeviceFaceplate` brand area | Done |
+| R17 | Binding diagnostics on the Home state panel (type, model, map, points, **why**, read) with hover details; unresolved types draw the default T3-BB layout instead of an error card | `04-binding-design.md §14` | `useDeviceFaceplate` diagnostics, `useDeviceModel` resolution, `DeviceHero` Binding block | Done |
+| R18 | Drawing adapts to any channel count (row gap tightens when a model has more rows than the T3-BB slot); separate generic panel removed | `04-binding-design.md §7` | `DeviceFaceplate.tsx` | Done |
 
 ## Decision log
 
@@ -62,7 +64,7 @@ See the D1–D19 table at the end of `02-analysis.md` (status column kept up to 
 | D13 | Virtual devices | Default coded — virtual devices use the same path (no `(VD)` special-casing; model from type/settings or name) |
 | D14 | "2× panel height" | Resolved by native drawing: 1040×1900 design canvas scaled to height (820 in hero, 900 default) — tunable |
 | D15 | Poll interval while Home visible | Default coded — points every 10 s (range limited to the model's channel counts), port counters every 30 s; stopped on unmount / device switch; skipped for sub-devices |
-| D16 | Generic faceplate design | Default coded — channel pills grouped Inputs / Digital outputs / Analog outputs (lamp, id, label, value; DO clickable) |
+| D16 | Generic faceplate design | Resolved — no separate generic faceplate: every model draws the T3-BB layout with its own channel counts (UI / DO / AO rows, 2 tag columns, LCD, ports, LEDs) |
 | D17 | Art with per-channel ids | Resolved: native DOM/CSS drawing with `data-channel` attributes (no SVG ids needed) |
 | D18 | Canonical artwork / website check | **Open** — branch screenshot SVG vs requirement-folder Rev1 vector |
 | D19 | AO read-only or controllable in v1 | Default coded — AO read-only in v1; only DO rockers write |
