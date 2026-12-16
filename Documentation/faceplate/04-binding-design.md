@@ -192,7 +192,8 @@ DEVICE drawing hooks already present: `data-channel`, `data-lamp`, `data-rocker`
 | Topic | Implementation |
 |---|---|
 | Value scaling | DB / Action 17 `value` is the firmware's internal value × 1000 (`BACnetWebView.cpp:1877`); Action 16 multiplies `value * 1000` (`:2697`), so writes send the engineering value. Display = raw / 1000. |
-| Fault state | `decom` arrives as `status`: input 0 Normal / 1 Open / 2 Shorted (`:1774`), output 0 Normal / 1 Alarm (`:1884`). Anything else is a red lamp. |
+| Fault state | `decom` arrives as `status`. Input is packed (`BacnetInput.cpp:1177-1193`): low nibble = fault (0 Normal / 1 Open / 2 Shorted), high nibble = jumper / signal type — so 16 / 32 / 64 are normal, 65 is Open; Open/Shorted ignored while range is 0. Output: 0 Normal / 1 Alarm (`BacnetOutput.cpp:1118`). Fault → red blinking lamp + tooltip `fault: Open/Shorted/Alarm`. |
+| Alarm count | `ALARMS` on the state card is the system-wide active-alarm count (`GET /alarms/active` returns `{total}` only) — labelled `· all panels`; `N alarm lamps (this device)` counts point faults of the selected device. |
 | Rocker write | `PUT /api/t3_device/outputs/{sn}/{index}` (`update_output_full` = Action 16 + DB save) with `value` 1/0 and `autoManual: 1`, then a `/db` PUT with the × 1000 value so the row matches the firmware until the next poll. |
 | Read-only | offline · sub-device (parent-managed) · shared-DB writes blocked · no point row. Reason is in the rocker tooltip. |
 | Tag columns | 2 columns × ⌈channels / 2⌉ cells (28 + 28 on the T3-BB = 56), channel order UI → DO → AO, text `fullLabel → label → channel id`. |

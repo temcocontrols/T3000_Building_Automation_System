@@ -6,7 +6,7 @@ Tracking home for the T3 controller faceplate ("virtual device") feature
 - **Artwork / requirements baseline**: this folder + `Documentation/T3BB-panel-artwork.md`
   (Maurice's artwork package, `Documentation/images/t3bb-panel-artwork/`).
 - **Real code lives in `T3000Webview`** (`feature/t3-v2` branch):
-  `src/t3-react/features/dashboard/…`, `src/t3-react/features/trendlogs/…`.
+  `src/t3-react/features/dashboard/…`.
 - Status: **layout / IA phase + point binding implemented (R1–R14); open decisions D9, D11, D18.**
 
 ## Documents
@@ -15,7 +15,7 @@ Tracking home for the T3 controller faceplate ("virtual device") feature
 |---|---|
 | `01-requirements.md` | Issue #508 text, discussion quotes, artwork, scope, acceptance |
 | `02-analysis.md` | Current webview state, C++ data sources, gap analysis |
-| `03-ui-design.md` | Home, Trend Dashboard, Trend Log dialog layouts, routes |
+| `03-ui-design.md` | Home layout, routes |
 | `04-binding-design.md` | Device type → channel map → point values → faceplate flow |
 | `05-implementation-log.md` | What has been built, where, verification |
 | `06-test-plan.md` | Acceptance criteria + manual test checklist |
@@ -26,9 +26,7 @@ Tracking home for the T3 controller faceplate ("virtual device") feature
 |---|---|---|---|---|
 | R1 | Faceplate drawn for the selected device (T3-BB: 32 UI / 12 DO / 12 AO) | `03-ui-design.md §2` | `features/dashboard/components/DeviceFaceplate.tsx` | Layout done (native DOM/CSS, static art) |
 | R2 | Faceplate follows device tree selection | `03-ui-design.md §1` | `DashboardPage.tsx` + `DeviceHero.tsx` | Done (selector + tree) |
-| R3 | Home = Virtual Device hero; ops/trend items moved off Home | `03-ui-design.md §1` | `DashboardPage.tsx`, `DeviceHero.tsx` | Done |
-| R4 | New Trend Dashboard sub-home (`/t3000/trend-dashboard`) | `03-ui-design.md §3` | `TrendDashboardPage.tsx` | Done |
-| R5 | SQLite / DB storage info in the Trend Log dialog | `03-ui-design.md §4` | `TrendChartContent.tsx`, `SyncHealthWidget.tsx` | Done |
+| R3 | Home = Virtual Device hero | `03-ui-design.md §1` | `DashboardPage.tsx`, `DeviceHero.tsx` | Done |
 | R6 | Model detection via `mini_type` (settings Action 17 / entryType 98) | `04-binding-design.md §2` | `shared/services/deviceTypeApi.ts`, `shared/hooks/useDeviceModel.ts` | Done (cached read + product-class/name fallback) |
 | R7 | Model → channel counts / channel map tables | `04-binding-design.md §3-4` | `shared/services/deviceModel.ts` | Done (C++ mirror + ESP32 max_in/max_out) |
 | R8 | Lamp / rocker / tag-column binding to point rows | `04-binding-design.md §5-6` | `shared/services/faceplateBinding.ts`, `useDevicePoints.ts`, `useDeviceFaceplate.ts` | Done |
@@ -49,7 +47,7 @@ See the D1–D19 table at the end of `02-analysis.md` (status column kept up to 
 
 | # | Question | Answer / status |
 |---|---|---|
-| D1 | What is "Home" vs "device view" | Home = Virtual Device hero; ops/trend = Trend Dashboard; Trend Log dialog = storage |
+| D1 | What is "Home" vs "device view" | Home = Virtual Device hero |
 | D2 | Which device is shown | `selectedDevice` → first online → first device |
 | D3 | Model detection | Planned: `mini_type` (settings byte 19) with `productClassId` / name fallback |
 | D4 | Channel → point index map | Confirmed: UI1..n = IN1..n, DO1..n = OUT1..n, AO1..n = OUT(do+1).. |
@@ -60,7 +58,6 @@ See the D1–D19 table at the end of `02-analysis.md` (status column kept up to 
 | D9 | Audit of output edits | **Open** — writes go through `PUT /outputs/{sn}/{idx}` (same server path as the Outputs page, no extra audit trail) |
 | D10 | Which label in tag columns | Default coded — `fullLabel` → `label` → channel id; 2 columns × ⌈channels / 2⌉ rows = one cell per channel |
 | D11 | Label on drawing (not "T3000") | Done — brand area shows the unit's own label (`productName` → tree label → model), font shrinks for longer labels; footer shows `MODEL: T3-BB` |
-| D12 | SQLite item → trend log dialog | **Confirmed + done** |
 | D13 | Virtual devices | Default coded — virtual devices use the same path (no `(VD)` special-casing; model from type/settings or name) |
 | D14 | "2× panel height" | Resolved by native drawing: 1040×1900 design canvas scaled to height (820 in hero, 900 default) — tunable |
 | D15 | Poll interval while Home visible | Default coded — points every 10 s (range limited to the model's channel counts), port counters every 30 s; stopped on unmount / device switch; skipped for sub-devices |

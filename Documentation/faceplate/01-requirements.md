@@ -50,7 +50,6 @@ Channel count = T3-BB sheet: **56 channels — 32 UI, 12 AO, 12 relay**.
 | "checek the website" | Verify terminal layout against the product page |
 | "try to show real positions of the switches, real state of the leds and so on" | Geometry follows the device; lamp state is the real device state |
 | "Lets make the home page more informative, add a virtual device there and show the user the state of the device." | Home gets the faceplate ("virtual device") showing live state |
-| "The item about SQLite, that for trend logs, put it in the trend log dialog" | SQLite / DB storage items move into the Trend Log dialog |
 | "This is for all devices, real and virtual. It will give the user at a glance overview of what is going on with his device" | Works for every device in the list (real and virtual), not only T3-BB |
 
 ## 3. Artwork
@@ -68,9 +67,5 @@ artwork is only a layout/colour reference.
 ## 4. Scope of this feature
 
 - **Home** — Virtual Device hero (faceplate + device state), device selector; no DB stats.
-- **Trend Dashboard** (new sub-home) — mode (standalone / shared DB), trend & storage overview,
-  Trend Logs 24h, Local / Sync Database Health, Monitoring, Network Topology (server/client).
-- **Trend Log dialog** — database storage info (backend, DB size, records today, DB folder)
-  and sync status.
 - **Faceplate data binding** — model detection (`mini_type`), channel map, point values,
-  lamp/rocker/tag-column binding (design in `04-binding-design.md`; not coded yet).
+  lamp/rocker/tag-column binding (design in `04-binding-design.md`).

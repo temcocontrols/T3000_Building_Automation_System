@@ -4,7 +4,7 @@
 
 | Area | Where (`T3000Webview`) | State |
 |---|---|---|
-| Home (desktop) | `src/t3-react/features/dashboard/pages/DashboardPage.tsx` | Dashboard of DB/system cards: ModeBanner, System Overview KPIs, Network Topology, Trend Logs 24h, Sync & DB Health, Monitoring. No device drawing, no live point values |
+| Home (desktop) | `src/t3-react/features/dashboard/pages/DashboardPage.tsx` | Dashboard of DB/system cards: ModeBanner, System Overview KPIs, Network Topology, Sync & DB Health, Monitoring. No device drawing, no live point values |
 | Home (mobile) | `src/t3-mobile/pages/HomePageMobile.tsx` | Hero temperature + tiles; unchanged |
 | Selected device | `src/t3-react/features/devices/store/deviceTreeStore.ts` | `selectedDevice` from the device tree (`selectNode` / `selectDevice`), persisted in `localStorage` `t3.lastSelectedDevice` |
 | Device record | `GET /api/t3_device/devices` → `DeviceInfo` | `serialNumber, panelId, objectInstance, productName (free text), productClassId (PM_*), productId, ipAddress, protocol, isOnline, nameShowOnTree, showLabelName …` |
@@ -14,7 +14,6 @@
 | Output write | `features/outputs/pages/OutputsPage.tsx` | FFI Action 16 (`UPDATE_WEBVIEW_LIST`) + `PUT /api/t3_device/outputs/{sn}/{index}`; Auto/Manual via the same PUT |
 | Audit / lock | — | No audit trail, no "locked panel" concept |
 | Virtual devices | device list | No flag; visible only as name suffix `(VD)` |
-| Trend log dialog | `features/trendlogs/components/TrendChartContent.tsx` (Config drawer) | Sampling interval, rediscover interval, Database Status, Data Splitting, Database Files, Cleanup, Shortcuts |
 
 ## 2. What did not exist (gaps)
 
@@ -24,7 +23,6 @@
 - No `mini_type` → counts table (C++ has it in `global_define.h` and the `GetInputType` /
   `GetOutputType` functions).
 - Tag columns / lamps / rockers had no binding hooks.
-- DB/storage stats were on Home; SQLite status not in the Trend Log dialog.
 
 ## 3. C++ data sources (authoritative — issue #508 binding)
 
@@ -145,8 +143,7 @@ directly (no bit masking).
 | R6 tag columns labels | Needs label binding (D10) |
 | R7 audit | Open (D9) |
 | R8 all devices real + virtual | Virtual devices flag open (D13) |
-| R9 Home informative | Done: Virtual Device hero + Trend Dashboard split |
-| R10 SQLite → trend dialog | Done: Database & Storage in Trend Log dialog |
+| R9 Home informative | Done: Virtual Device hero |
 | R11 title on drawing | Open (D11) |
 | R12 artwork/ids | Resolved: native DOM drawing with `data-*` hooks; canonical art still open (D18) |
 
@@ -154,7 +151,7 @@ directly (no bit masking).
 
 | # | Question | Status |
 |---|---|---|
-| D1 | What is "Home" / "device view" | Answered: Home = Virtual Device hero; ops/trend = Trend Dashboard |
+| D1 | What is "Home" / "device view" | Answered: Home = Virtual Device hero |
 | D2 | Which device is shown | Answered: selectedDevice → first online → first device |
 | D3 | How model is detected | Designed: `mini_type` (settings byte 19) + `productClassId` fallback |
 | D4 | Channel → point index map | Answered/confirmed: UI1..n=IN1..n, DO1..n=OUT1..n, AO1..n=OUT(do+1).. |
@@ -165,7 +162,6 @@ directly (no bit masking).
 | D9 | Audit | **Open** |
 | D10 | Tag column label source | **Open** |
 | D11 | Label on the drawing | **Open** |
-| D12 | SQLite → trend dialog | Done |
 | D13 | Virtual devices | **Open** |
 | D14 | "2× panel height" | Resolved by native drawing scale (820 hero / 900 default) |
 | D15 | Poll interval | **Open** (proposal 5–10 s while mounted) |
