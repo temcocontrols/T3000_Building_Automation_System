@@ -7,7 +7,7 @@ Tracking home for the T3 controller faceplate ("virtual device") feature
   (Maurice's artwork package, `Documentation/images/t3bb-panel-artwork/`).
 - **Real code lives in `T3000Webview`** (`feature/t3-v2` branch):
   `src/t3-react/features/dashboard/…`, `src/t3-react/features/trendlogs/…`.
-- Status: **layout / IA phase implemented, point binding designed, not coded yet.**
+- Status: **layout / IA phase + point binding implemented (R1–R14); open decisions D9, D11, D18.**
 
 ## Documents
 
@@ -29,15 +29,17 @@ Tracking home for the T3 controller faceplate ("virtual device") feature
 | R3 | Home = Virtual Device hero; ops/trend items moved off Home | `03-ui-design.md §1` | `DashboardPage.tsx`, `DeviceHero.tsx` | Done |
 | R4 | New Trend Dashboard sub-home (`/t3000/trend-dashboard`) | `03-ui-design.md §3` | `TrendDashboardPage.tsx` | Done |
 | R5 | SQLite / DB storage info in the Trend Log dialog | `03-ui-design.md §4` | `TrendChartContent.tsx`, `SyncHealthWidget.tsx` | Done |
-| R6 | Model detection via `mini_type` (settings Action 17 / entryType 98) | `04-binding-design.md §2-3` | — | Pending |
-| R7 | Model → channel counts / channel map tables | `04-binding-design.md §3-4` | — | Pending |
-| R8 | Lamp / rocker / tag-column binding to point rows | `04-binding-design.md §5-6` | data hooks in place (`data-channel`, `data-lamp`, `data-rocker`, `data-tag-row`) | Pending |
-| R9 | Poll while mounted; offline keeps last values dimmed | `04-binding-design.md §5` | offline dim done | Pending |
-| R10 | Rocker click writes output (same path as Outputs page) + read-only state | `04-binding-design.md §7` | — | Pending |
-| R11 | Generic faceplate for models without art | `04-binding-design.md §8` | placeholder fallback | Pending |
-| R12 | Tag columns show user labels | `04-binding-design.md §5` | — | Pending |
-| R13 | Works for virtual devices `(VD)` | `04-binding-design.md §8` | — | Pending |
-| R14 | Hero state tiles (Outputs ON, Last update) | `03-ui-design.md §1`, `04-binding-design.md §5` | placeholder `—` | Pending |
+| R6 | Model detection via `mini_type` (settings Action 17 / entryType 98) | `04-binding-design.md §2` | `shared/services/deviceTypeApi.ts`, `shared/hooks/useDeviceModel.ts` | Done (cached read + product-class/name fallback) |
+| R7 | Model → channel counts / channel map tables | `04-binding-design.md §3-4` | `shared/services/deviceModel.ts` | Done (C++ mirror + ESP32 max_in/max_out) |
+| R8 | Lamp / rocker / tag-column binding to point rows | `04-binding-design.md §5-6` | `shared/services/faceplateBinding.ts`, `useDevicePoints.ts`, `useDeviceFaceplate.ts` | Done |
+| R9 | Poll while mounted; offline keeps last values dimmed | `04-binding-design.md §5` | `useDevicePoints.ts` (10 s poll), `DeviceFaceplate` offline dim | Done |
+| R10 | Rocker click writes output (same path as Outputs page) + read-only state | `04-binding-design.md §7` | `shared/services/outputWriteService.ts`, `DeviceFaceplate` | Done |
+| R11 | Generic faceplate for models without art | `04-binding-design.md §8` | `dashboard/components/GenericFaceplate.tsx`, `FaceplateHost.tsx` | Done |
+| R12 | Tag columns show user labels | `04-binding-design.md §5` | `DeviceFaceplate` tag columns (2 × ⌈channels/2⌉ cells) | Done |
+| R13 | Works for virtual devices `(VD)` | `04-binding-design.md §8` | device list + model resolution (no special-casing) | Done (uses the same path) |
+| R14 | Hero state tiles (Outputs ON, Last update) | `03-ui-design.md §1`, `04-binding-design.md §5` | `DeviceHero.tsx` | Done |
+| R15 | Port TX/RX lamps bound to the device health counters | `04-binding-design.md §12` | `devicePortActivityApi.ts`, `useDevicePortActivity.ts`, `DeviceFaceplate` | Done (ETH1 = link, COM1–3 = MISC counters, USB none) |
+| R16 | Machine label on the drawing (not the T3000 logo) | `01-requirements.md §2` | `DeviceFaceplate` brand area | Done |
 
 ## Decision log
 
@@ -49,24 +51,27 @@ See the D1–D19 table at the end of `02-analysis.md` (status column kept up to 
 | D2 | Which device is shown | `selectedDevice` → first online → first device |
 | D3 | Model detection | Planned: `mini_type` (settings byte 19) with `productClassId` / name fallback |
 | D4 | Channel → point index map | Confirmed: UI1..n = IN1..n, DO1..n = OUT1..n, AO1..n = OUT(do+1).. |
-| D5 | What feeds each lamp | **Open** |
-| D6 | Lamp colour / blink spec | **Open** |
-| D7 | Rocker click semantics (H-O-A vs Auto/Manual) | **Open** |
-| D8 | Read-only / "locked" definition | **Open** (proposal: offline / not writable / no permission) |
-| D9 | Audit of output edits | **Open** |
-| D10 | Which label in tag columns | **Open** (proposal: fullLabel → label → channel id) |
-| D11 | Label on drawing (not "T3000") | **Open** (proposal: unit's own label; model as sub-title) |
+| D5 | What feeds each lamp | Default coded — UI digital: value ON (raw ≥ 500); UI analog: healthy reading; DO: value ON; AO: value > 0; fault `status` → red |
+| D6 | Lamp colour / blink spec | Default coded — green `#35c05a` lit, red `#d13438` alarm with a 1 s hardware-style blink (CSS `lampBlink`); no theme colours |
+| D7 | Rocker click semantics (H-O-A vs Auto/Manual) | Default coded — click toggles the DO value and sets Auto/Manual = Manual (1), same as the Outputs page Value + Auto/Man edit; knob shows MAN-OFF / AUTO / MAN-ON from `hwSwitchStatus` |
+| D8 | Read-only / "locked" definition | Default coded — offline, sub-device (parent-managed), database writes blocked, or no point row → rocker locked with a reason tooltip |
+| D9 | Audit of output edits | **Open** — writes go through `PUT /outputs/{sn}/{idx}` (same server path as the Outputs page, no extra audit trail) |
+| D10 | Which label in tag columns | Default coded — `fullLabel` → `label` → channel id; 2 columns × ⌈channels / 2⌉ rows = one cell per channel |
+| D11 | Label on drawing (not "T3000") | Done — brand area shows the unit's own label (`productName` → tree label → model), font shrinks for longer labels; footer shows `MODEL: T3-BB` |
 | D12 | SQLite item → trend log dialog | **Confirmed + done** |
-| D13 | Virtual devices | **Open** (recognise by `(VD)` suffix? simulated state?) |
+| D13 | Virtual devices | Default coded — virtual devices use the same path (no `(VD)` special-casing; model from type/settings or name) |
 | D14 | "2× panel height" | Resolved by native drawing: 1040×1900 design canvas scaled to height (820 in hero, 900 default) — tunable |
-| D15 | Poll interval while Home visible | **Open** (proposal: 5–10 s, only while mounted) |
-| D16 | Generic faceplate design | **Open** |
+| D15 | Poll interval while Home visible | Default coded — points every 10 s (range limited to the model's channel counts), port counters every 30 s; stopped on unmount / device switch; skipped for sub-devices |
+| D16 | Generic faceplate design | Default coded — channel pills grouped Inputs / Digital outputs / Analog outputs (lamp, id, label, value; DO clickable) |
 | D17 | Art with per-channel ids | Resolved: native DOM/CSS drawing with `data-channel` attributes (no SVG ids needed) |
 | D18 | Canonical artwork / website check | **Open** — branch screenshot SVG vs requirement-folder Rev1 vector |
-| D19 | AO read-only or controllable in v1 | **Open** |
+| D19 | AO read-only or controllable in v1 | Default coded — AO read-only in v1; only DO rockers write |
+| D20 | Port TX/RX lamp source | Coded — ETH1 = network link (online), COM1–COM3 = MISC health counters (Action 17 / entryType 96, bytes 147–188, 30 s poll, lamp lit while the counter rises), USB = none. Firmware currently returns the settings block for READ_MISC (BacnetWebView.cpp READ_MISC copy) → lamps stay dark with a "not reported" tooltip until the C++ copy is fixed |
 
 ## Change log
 
 | Date | Change |
 |---|---|
 | 2026-12-16 | Initial docs: requirements, analysis, UI design, binding design, implementation log, test plan |
+| 2026-12-16 | Point binding implemented in T3000Webview (R6–R14); default decisions recorded for D5–D8, D10, D13, D15, D16, D19 |
+| 2026-12-16 | Phase 4: port TX/RX lamps (R15), machine label on the drawing (R16/D11), alarm blink (D6), range-limited poll, shared `mini_type` name table for the Settings page |

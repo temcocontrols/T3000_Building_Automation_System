@@ -186,3 +186,47 @@ DEVICE drawing hooks already present: `data-channel`, `data-lamp`, `data-rocker`
 4. Lamp state rules (D5), colours/blink (D6).
 5. Rocker write semantics + read-only/locked rule (D7, D8).
 6. Generic faceplate layout (D16); canonical artwork (D18).
+
+## 11. Implementation notes (as coded — Phase 3)
+
+| Topic | Implementation |
+|---|---|
+| Value scaling | DB / Action 17 `value` is the firmware's internal value × 1000 (`BACnetWebView.cpp:1877`); Action 16 multiplies `value * 1000` (`:2697`), so writes send the engineering value. Display = raw / 1000. |
+| Fault state | `decom` arrives as `status`: input 0 Normal / 1 Open / 2 Shorted (`:1774`), output 0 Normal / 1 Alarm (`:1884`). Anything else is a red lamp. |
+| Rocker write | `PUT /api/t3_device/outputs/{sn}/{index}` (`update_output_full` = Action 16 + DB save) with `value` 1/0 and `autoManual: 1`, then a `/db` PUT with the × 1000 value so the row matches the firmware until the next poll. |
+| Read-only | offline · sub-device (parent-managed) · shared-DB writes blocked · no point row. Reason is in the rocker tooltip. |
+| Tag columns | 2 columns × ⌈channels / 2⌉ cells (28 + 28 on the T3-BB = 56), channel order UI → DO → AO, text `fullLabel → label → channel id`. |
+| Poll | 10 s while mounted and online; skipped offline / sub-device, stopped on unmount and device switch. |
+| ESP32 split | `doCount = min(model.doCount, max_out)`, `aoCount = max_out - doCount`. |
+| Fallback model | product class id (`PM_*`) → product-name pattern; settings read failure keeps it and shows a notice. |
+| Generic faceplate | channel pills grouped Inputs / Digital outputs / Analog outputs; DO pills clickable. |
+
+## 12. Port activity (TX / RX lamps)
+
+Source: the MISC health block — Action 17 / entryType 96 (`T3Transport.getDeviceMisc`), 400 bytes.
+
+| Bytes | Field |
+|---|---|
+| 0–1 | `flag[0] = 0x55`, `flag[1] = 0xff` (block marker) |
+| 146 | `flag1 = 0x55` (network health marker) |
+| 147–158 | `com_rx[3]` uint32 LE (COM1..COM3) |
+| 159–170 | `com_tx[3]` uint32 LE |
+| 171–176 | `collision[3]` uint16 LE |
+| 177–182 | `packet_error[3]` uint16 LE |
+| 183–188 | `timeout[3]` uint16 LE |
+
+- `Str_MISC` — `T3000/CM5/ud_str.h:1200-1222`; parsed in `global_function.cpp:5090-5150`.
+- Counters are cumulative: the lamp lights when the counter rose since the previous read
+  (read every 30 s while the faceplate is mounted).
+- `ETH1` TX/RX lamps show the network link (online / offline). `USB` has no counters.
+- Markers are validated before use. **Known firmware issue:** the Action 17 `READ_MISC`
+  response copies `g_Device_Basic_Setting[...].all[]` instead of the MISC block
+  (`BacnetWebView.cpp`), so the markers fail and the lamps stay dark with a
+  "traffic counters not reported by this device" tooltip. Fixing the C++ copy lights the
+  lamps without a webview change.
+
+## 13. Poll range
+
+The point poll reads only the model's own rows via `RefreshOptions.endIndex`:
+`input 0..inCount-1`, `output 0..doCount+aoCount-1` (T3-BB: IN 0..31, OUT 0..23) instead
+of the fixed 0..127 / 0..63 ranges.

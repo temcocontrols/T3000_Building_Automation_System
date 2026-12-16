@@ -76,3 +76,9 @@
 | B11 | Switch device | in-flight requests cancelled, new device state shown |
 | B12 | ESP32 T3 fw >= 6.37 | counts from max_in/max_out |
 | B13 | Virtual device `(VD)` | faceplate shown per D13 decision |
+| B14 | COM traffic on COM1 / COM2 | TX / RX lamp lights for one poll interval (30 s) after the counter rises; tooltip shows RX/TX/err/timeout/collision |
+| B15 | Device that does not report the MISC health block | COM lamps dark; tooltip "traffic counters not reported by this device"; retried every 60 s |
+| B16 | ETH1 | TX/RX lamps lit while the device is online (link), dark offline |
+| B17 | Fault status on an input / output | lamp red with the 1 s blink; ERR LED on the footer lit |
+| B18 | Poll range | Action 17 logs show IN 0..31 and OUT 0..23 on a T3-BB (not 0..127 / 0..63) |
+| B19 | Brand area | shows the unit label (e.g. `T3-BB`), not `T3000`; long labels shrink instead of overflowing |

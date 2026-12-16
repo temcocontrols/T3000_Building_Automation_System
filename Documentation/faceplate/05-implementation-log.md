@@ -34,11 +34,52 @@ This document is updated after each phase.
 | ESLint on changed files | 0 errors; only pre-existing `no-explicit-any` warnings (`TrendChartContent`, `Header`) |
 | Existing unit tests | none reference the changed components |
 
-## Pending (next phase — see `04-binding-design.md`)
+## Phase 3 — point binding (R6–R14) — implemented, see `04-binding-design.md`
 
-- `useDeviceModel` (settings Action 17 / entryType 98 → `mini_type`) + cache.
-- `deviceModel.ts` (mini_type → counts/layout table, C++ mirror) and `buildChannelMap`.
-- `useDevicePoints` (DB rows + `PanelDataRefreshService` refresh + poll).
-- `toChannelStates` + layout registry (`T3-BB` + generic fallback).
-- Wire states into `DeviceFaceplate` / `DeviceHero` tiles.
-- Rocker write path + read-only states; tag-column labels; lamp colour/blink spec.
+| File | What |
+|---|---|
+| `src/t3-react/shared/services/deviceTypeApi.ts` (new) | `readDeviceTypeInfo`: FFI Action 17 / entryType 98 (`T3Transport.getDeviceSettings`), 400-byte `Str_Setting_Info` → `miniType` (19), `fwMain`/`fwSub` (22/23), `maxIn`/`maxOut` (267/268); 5-min cache + `clearDeviceTypeCache`. Throws on a short block (busy / offline). |
+| `src/t3-react/shared/services/deviceModel.ts` (new) | C++ mirror: `PRODUCT_*` (`mini_type`) → counts, `PM_*` product-class fallback, product-name patterns; ESP32 T3 `fw >= 6.37` takes `max_in` / `max_out` (DO kept, rest AO); `buildChannelMap` (UI→IN, DO→OUT, AO→OUT(do+1)..). Layout ids: `T3-BB` otherwise generic. |
+| `src/t3-react/shared/services/faceplateBinding.ts` (new) | `toChannelStates` (row lookup by 0-based index), `ChannelState` (value/rawValue/on/alarm/mode/writable/readOnlyReason/label), lamp rules, `formatChannelValue` / `formatChannelMode`. Value scaling follows the firmware: DB & Action 17 raw × 1000, Action 16 `value * 1000`. |
+| `src/t3-react/shared/services/outputWriteService.ts` (new) | Rocker write = `PUT /api/t3_device/outputs/{sn}/{index}` (Action 16 + DB save) then a `/db` PUT with the × 1000 value so the cached row matches the firmware. Sets Auto/Manual = 1 (Manual). |
+| `src/t3-react/shared/hooks/useDeviceModel.ts` (new) | Settings read + cache; provisional model from the device record so the drawing never waits; failed read keeps the provisional model and reports `error`. |
+| `src/t3-react/shared/hooks/useDevicePoints.ts` (new) | DB rows first (`input-points` / `output-points`), then `PanelDataRefreshService.refreshFromDevice` input + output, re-read rows, poll every 10 s while mounted + online; offline keeps rows; sub-devices show DB rows only; `patchOutput` for optimistic writes. |
+| `src/t3-react/shared/hooks/useDeviceFaceplate.ts` (new) | The binding state machine: model → channel map → states → `outputsOn` / `outputsTotal`, `toggleOutput` (throws with the read-only reason), combined `refresh`. |
+| `src/t3-react/features/dashboard/components/DeviceFaceplate.tsx` | Bound drawing: dynamic channel rows from the model, lamp on/alarm classes, rocker knob MAN-OFF/AUTO/MAN-ON from `hwSwitchStatus` + click/keyboard toggle (locked when not writable), 2 tag columns × ⌈channels/2⌉ cells carrying `fullLabel → label → id`, LCD/footer/badges from the model, RUN/ERR LEDs. |
+| `src/t3-react/features/dashboard/components/GenericFaceplate.tsx` + `.module.css` (new) | Fallback drawing for every model without dedicated art: channel pills (lamp, id, label, value), DO pills clickable. |
+| `src/t3-react/features/dashboard/components/FaceplateHost.tsx` (new) | Layout registry: `T3-BB` → `DeviceFaceplate`, everything else → `GenericFaceplate`. |
+| `src/t3-react/features/dashboard/components/DeviceHero.tsx` | Wired to `useDeviceFaceplate`; live tiles (Channels, Outputs ON, Last update), read-failure notice, rocker writes with status-bar messages + read-only warnings, page-refresh hook. |
+| `src/t3-react/features/dashboard/pages/DashboardPage.tsx` | Passes `writesBlocked` (sync health) to the hero. |
+| `src/t3-react/shared/services/faceplateRegistry.ts` | Reduced to a deprecated wrapper over `resolveDeviceModelFromRecord`. |
+
+### Decisions taken as defaults (confirm)
+
+| # | Default |
+|---|---|
+| D5/D6 | UI digital lit when value ON (raw ≥ 500); UI analog lit when the reading is healthy; DO lit when ON; AO lit when > 0; fault `status` → red. No blink. |
+| D7 | Rocker click toggles the DO value and sets Auto/Manual = Manual (same as the Outputs page). |
+| D8 | Locked when offline / sub-device / database writes blocked / no point row; tooltip carries the reason. |
+| D10 | Tag cells show `fullLabel → label → channel id`, one cell per channel. |
+| D13 | Virtual devices use the same path (no `(VD)` special case). |
+| D15 | Poll every 10 s while mounted + online. |
+| D16 | Generic faceplate = grouped channel pills. |
+| D19 | AO read-only in v1; only DO rockers write. |
+
+## Phase 4 — finishing touches
+
+| File | What |
+|---|---|
+| `src/t3-react/shared/services/devicePortActivityApi.ts` (new) | MISC health read (Action 17 / entryType 96): validates the block markers (`0x55`, `0xff`, `0x55`) and parses `com_rx[3]` / `com_tx[3]` / `collision` / `packet_error` / `timeout` at bytes 147–188. Returns null when the device does not report the health layout (current firmware copies the settings block — see `04-binding-design.md §12`). |
+| `src/t3-react/shared/hooks/useDevicePortActivity.ts` (new) | 30 s poll while online; lit lamps from counter deltas; 60 s back-off when the block is unavailable; reset on device switch. |
+| `src/t3-react/features/dashboard/components/DeviceFaceplate.tsx` | Port TX/RX lamps bound (ETH1 = link, COM1–3 = counters, USB none) with counter tooltips; brand area shows the unit's own label (`productName` → tree label → model) with adaptive font size; alarm lamps blink. |
+| `src/t3-react/features/dashboard/components/GenericFaceplate.module.css` | Alarm lamp blink. |
+| `src/t3-react/shared/services/panelDataRefreshService.ts` | `RefreshOptions.endIndex` — full refresh can stop at the model's channel count. |
+| `src/t3-react/shared/hooks/useDevicePoints.ts` | `inputEndIndex` / `outputEndIndex` options, passed to the refresh; no extra effect deps (refs). |
+| `src/t3-react/shared/hooks/useDeviceFaceplate.ts` | Computes the end indexes from the model, exposes `portActivity`. |
+| `src/t3-react/features/dashboard/components/FaceplateHost.tsx`, `DeviceHero.tsx` | Pass `portActivity` through. |
+| `src/t3-react/shared/services/deviceModel.ts` | Labels aligned with `Getminitypename`; `getMiniTypeDisplayName(miniType)` (incl. `(Asix)` for 1–4). |
+| `src/t3-react/features/settings/services/settingsRefreshApi.ts` | Dropped the two wrong `mini_type` name maps; `MiniTypeName` and the parse logs use `getMiniTypeDisplayName`. |
+
+### Not verified by a test run
+
+Per the repository rule the change was not run through `tsc` / tests in this session — the user verifies manually.
