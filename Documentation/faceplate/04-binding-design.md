@@ -1,0 +1,188 @@
+# 04 — Binding Design (device type → channels → point values → faceplate)
+
+Goal: when a device is clicked in the device tree, resolve its real hardware type and
+channel counts from the device, load the point values, and drive the faceplate (lamps,
+rockers, tag columns) accordingly. **Not coded yet.**
+
+## 1. Flow overview
+
+```
+                       ┌──────────────────────────────────────────────┐
+Device tree click ──►  │  useDeviceTreeStore.selectNode/selectDevice  │
+                       └───────┬───────────────────────┬──────────────┘
+                               │                       └─ auto sync if DB empty (existing)
+                               ▼
+                       ┌──────────────────────────────┐
+                       │ DashboardPage                │
+                       │ faceplateDevice = selected   │
+                       └───────┬──────────────────────┘
+                               │ <DeviceHero device online …/>
+                               ▼
+       ┌───────────────────────────────────────────────────────────────────┐
+       │ useDeviceFaceplate(device)        ← NEW hook (state machine)       │
+       │                                                                   │
+       │ 1  TYPE      FFI Action 17 / entryType 98 (READ_SETTING_COMMAND)  │
+       │              → data.device_data[0].All[400]                       │
+       │              miniType = All[19]   fwMain/sub = All[22]/[23]       │
+       │              maxIn = All[267]     maxOut = All[268]               │
+       │              cache: Map<serial, DeviceTypeInfo>                   │
+       │                                                                   │
+       │ 2  MODEL     resolveModel(miniType, productClassId, fw, maxIn/Out) │
+       │              → { modelId:'T3-BB', inA:32, inD:0, do:12, ao:12,     │
+       │                  layoutId:'T3-BB' }                               │
+       │                                                                   │
+       │ 3  CHANNEL MAP   buildChannelMap(model)                           │
+       │              UI1..UI32 → input  index  0..31                       │
+       │              DO1..DO12 → output index  0..11                       │
+       │              AO1..AO12 → output index 12..23                       │
+       │                                                                   │
+       │ 4  VALUES    a) GET /api/t3_device/devices/{sn}/input-points      │
+       │                 GET /api/t3_device/devices/{sn}/output-points     │
+       │              b) PanelDataRefreshService.refreshAllInputs(serial)  │
+       │                 refreshAllOutputs(serial)                         │
+       │                 → FFI Action 17 entryType 1 / 0 → C++ → DB       │
+       │              c) map rows by index → ChannelState{}                │
+       │                                                                   │
+       │ 5  POLL      every N s while mounted; stop on unmount/switch      │
+       └───────────────────────────┬───────────────────────────────────────┘
+                                   ▼  { modelId, layoutId, channelMap, states }
+       ┌───────────────────────────────────────────────────────────────────┐
+       │ FaceplateHost                                                     │
+       │   layout = FACEPLATES[layoutId]  ?? GenericFaceplate              │
+       │   T3-BB → <DeviceFaceplate states={states}/>                      │
+       │   other → <GenericFaceplate counts={model} states={states}/>      │
+       └───────────────────────────────────────────────────────────────────┘
+```
+
+## 2. Step 1 — device type (`mini_type`)
+
+```
+POST /api/t3000/ffi/call
+{ action: 17,      // GET_WEBVIEW_LIST
+  panelId, serialNumber,
+  entryType: 98,   // READ_SETTING_COMMAND
+  entryIndexStart: 0, entryIndexEnd: 0, objectinstance }
+← data.device_data[0] = { pid, type:"SETTING", index:0, id:"SETTING1", All:[400] }
+```
+
+Bytes (`Str_Setting_Info`, packed): `All[19]` = `mini_type`, `All[22]` / `All[23]` = firmware
+main/sub, `All[267]` = `max_in`, `All[268]` = `max_out`.
+Webview helper: `T3Transport.getDeviceSettings(serial, { panelId, objectInstance })`.
+
+- Read once per device (cache in a store + on explicit Refresh). Serial read is slow —
+  do not call per render.
+- Fallback if FFI fails: `productClassId` (`PM_*`, `ProductModel.h`) + `productName` text;
+  optional DB `HARDWARE_INFO.Mini_Type` (`GET /api/t3_device/devices/:serial/settings/hardware`).
+- Use the C++ `PRODUCT_*` enum directly — do **not** use the existing
+  `settingsRefreshApi` name maps / bit masking (see `02-analysis.md §4`).
+
+## 3. Step 2 — model → counts + layout id
+
+Mirror of the C++ tables (`02-analysis.md §3.2`), e.g.
+
+| mini_type | Model | inA / inD | DO | AO | layoutId |
+|---|---|---|---|---|---|
+| 1, 5 | **T3-BB** | 32 / 0 | 12 | 12 | `T3-BB` |
+| 2, 6 | T3-LB | 16 / 0 | 6 | 4 | `T3-LB` (future) |
+| 3 | T3-TB | 8 / 0 | 6 | 2 | `T3-TB` (future) |
+| 4, 7 | T3-TB | 8 / 0 | 8 | 6 | `T3-TB` (future) |
+| 12 | T3-TB-11I | 11 / 0 | 6 | 5 | generic |
+| 9, 31, 30 | TSTAT10/11/Hub | 10 / 0 | 5 | 2 | generic |
+| 11 / 14 | T3-OEM / OEM-12I | 12 / 0, 14 / 0 | 5 | 4 | generic |
+| 0 | CM5 | 10 / 8 | 10 | 0 | generic |
+| … | … | … | … | … | generic |
+
+Counts follow the runtime `GetInputType` / `GetOutputType` switch (`02-analysis.md §3.2`),
+not the `*_IN_A` constants where the two disagree (mini_type 3: ≤8 vs `TINY_IN_A` 11;
+RMC1232: 37 vs 32, outputs 3 vs 4 — see `02-analysis.md §3.7`).
+
+ESP32 T3 series with firmware ≥ 637 (`PM_ESP32_T3_SERIES`, `fw_main*10+fw_sub >= 637`):
+counts come from `max_in` / `max_out` (see open question Q3).
+
+## 4. Step 3 — channel map (pure function)
+
+```
+UI{n} → { source:'input',  index:n-1 }            n = 1..(inA+inD)
+DO{n} → { source:'output', index:n-1 }            n = 1..do
+AO{n} → { source:'output', index:do + (n-1) }     n = 1..ao
+```
+
+T3-BB: `UI1..32 → IN1..IN32`, `DO1..12 → OUT1..OUT12`, `AO1..12 → OUT13..OUT24`.
+Channels above a device's counts are not drawn; entries without a point row stay blank.
+
+## 5. Step 4/5 — getting the values
+
+1. **DB (fast, offline first paint)** — same endpoints the Inputs/Outputs pages use:
+   - `GET /api/t3_device/devices/{sn}/input-points`
+   - `GET /api/t3_device/devices/{sn}/output-points`
+   Rows: `index`, `label`, `fullLabel`, `fValue`, `digitalAnalog`, `rangeField`, `control`,
+   `units`, `status`, `autoManual`.
+2. **Live from device** — `PanelDataRefreshService.refreshAllInputs(serial)` /
+   `refreshAllOutputs(serial)` → FFI Action 17 entryType 1 / 0 (index 0..63) → C++ reads
+   device → saved to DB. (Optimisation later: pass the device's count as `entryIndexEnd`.)
+3. **Poll** while the faceplate is mounted (interval TBD, D15). Stop on unmount / device switch.
+   Cancel in-flight work when the selected device changes.
+
+## 6. Step 6 — channel state
+
+```
+ChannelState {
+  id: 'UI3' | 'DO3' | 'AO1'
+  label / fullLabel:  from point row (fallback: channel id)
+  value:              fValue + units
+  kind:               'AI' | 'DI' | 'DO' | 'AO'
+  on:                 boolean                 // lamp state
+  mode:               'auto' | 'manual' | 'hand' | 'off'   // autoManual / hw_switch_status
+  alarm:              boolean                 // decom / status
+  writable:           boolean
+}
+```
+
+- **UI** lamp ← input state (rule TBD — D5)
+- **DO** lamp ← `value` (>0 = on); rocker ← `auto_manual` / `hw_switch_status`
+- **AO** ← value/range (0–10 V)
+- **Tag columns** ← `fullLabel` / `label` (D10)
+- Sub-title / heading ← the unit's own label (D11)
+
+## 7. Step 7 — layout selection
+
+```
+resolveModel() → layoutId
+     ├─ 'T3-BB' → <DeviceFaceplate states/>            (existing DOM/CSS drawing)
+     └─ other / unknown → <GenericFaceplate counts states/>   (generic, model counts)
+```
+
+Registry: `FACEPLATES = { 'T3-BB': T3BBFaceplate /* , 'T3-LB': …, 'T3-TB': … */ }`.
+DEVICE drawing hooks already present: `data-channel`, `data-lamp`, `data-rocker`, `data-tag-row`.
+
+## 8. States, errors, writes
+
+- `resolving type` → spinner "Reading device type…"
+- unknown model → GenericFaceplate
+- offline → dimmed canvas + timestamp (`.canvasOffline` already)
+- FFI timeout → keep DB values + non-blocking notice
+- rocker click → same write path as Outputs page (FFI Action 16 + `PUT`), read-only when not
+  writable / offline (D7, D8)
+- virtual devices `(VD)` → TBD (D13)
+
+## 9. Proposed code units (when coding starts)
+
+| Unit | Where (`T3000Webview`) |
+|---|---|
+| `useDeviceModel(serial)` — settings read + cache | `src/t3-react/shared/hooks/` |
+| `deviceModel.ts` — `mini_type` → counts/layout (C++ mirror) | `src/t3-react/shared/services/` |
+| `buildChannelMap(model)` / `toChannelStates(rows, map)` | `src/t3-react/shared/services/faceplateBinding.ts` |
+| `useDevicePoints(serial, model)` — DB + refresh + poll | `src/t3-react/shared/hooks/` |
+| `FACEPLATES` registry + `GenericFaceplate` | `src/t3-react/features/dashboard/components/` |
+| wire into `DeviceHero` / `DeviceFaceplate` | existing files |
+
+## 10. Open questions before coding
+
+1. Settings read: cached FFI Action 17 / entryType 98 once per device, fallback
+   `productClassId` / DB `HARDWARE_INFO` — OK?
+2. Values: DB rows first, then `refreshAllInputs/Outputs`; poll interval?
+3. ESP32 dynamic counts: how to split `max_out` into DO vs AO (`digital_analog` per point or
+   `GetOutputType` rules)?
+4. Lamp state rules (D5), colours/blink (D6).
+5. Rocker write semantics + read-only/locked rule (D7, D8).
+6. Generic faceplate layout (D16); canonical artwork (D18).
