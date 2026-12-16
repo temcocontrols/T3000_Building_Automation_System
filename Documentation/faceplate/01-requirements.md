@@ -1,71 +1,57 @@
 # 01 — Requirements
 
 Source: issue [#508](https://github.com/temcocontrols/T3000_Building_Automation_System/issues/508)
-"Home: draw the T3 controller faceplate, every channel labelled" (MauriceDuteau, 2026-11-22),
-plus the discussion notes appended to the issue.
+"Home: draw the T3 controller faceplate, every channel labelled", plus the notes appended to
+the issue.
 
-## 1. Issue text (summary)
+## 1. Scope
 
-Home (and the device view) should show the controller that is on the wall, with every channel
-on the drawing carrying its **label, terminal and lamp**:
+Home (`/t3000/dashboard`) shows the device selected in the device tree as a faceplate
+("virtual device") driven by that device's point data. Every channel on the drawing carries
+its label, terminal and lamp.
 
 | Block | Content |
 |---|---|
-| Left | **UI1 – UI32** — terminal block + status lamp each, numbered as the hardware |
-| Right | **DO1 – DO12** — H-O-A rocker + lamp each; **AO1 – AO12** below with the 0-10 V marking |
-| Middle | two write-on tag columns, the LCD and keypad |
-| Ports | **ETH1, COM1 (RS485 main), COM2 (RS485 sub), COM3 (RS232), USB** — each with TX/RX lamps |
-| Status | **PWR, RUN, ERR** |
+| Left | UI1 – UI32 — terminal block + status lamp per input, numbered as the hardware |
+| Right | DO1 – DO12 — two-position rocker + lamp per relay output; AO1 – AO12 below with the 0-10 V marking |
+| Middle | two write-on tag columns (the user's channel labels), LCD and keypad |
+| Ports | ETH1, COM1 (RS485 main), COM2 (RS485 sub), COM3 (RS232), USB — each with TX/RX lamps |
+| Status | PWR, RUN, ERR |
 | Style | house blue `#336699` |
 
-Channel count = T3-BB sheet: **56 channels — 32 UI, 12 AO, 12 relay**.
+Channel counts come from the device type's C++ constants (`02-analysis.md §3.2`). The
+T3-BB sheet is 56 channels — 32 UI, 12 DO, 12 AO.
 
-### What is still needed in code
+## 2. Functional requirements
 
-1. Render the faceplate for the device being viewed, and fall back to a generic faceplate
-   for a product with no art.
-2. Bind each lamp and rocker to its point, so a change made from another client shows here
-   on the next poll. Colour and blink follow the hardware, not the theme.
-3. Rocker click writes the same output point the Outputs view writes, with a visible
-   read-only state when the point is not writable or the panel is locked.
-4. Tag columns show the user's own channel labels, the ones already in the device list,
-   instead of sitting blank.
-
-### Acceptance
-
-- Someone who knows the hardware can read "DO3 is on, COM1 is receiving" straight off Home
-  without opening Outputs or Variables.
-- Every channel on the picture is labelled and lines up with its terminal; no channel of
-  the 56 is missing or unlabelled.
-- Clicking a rocker writes the output point and is audited the same way as an Outputs edit.
-- A change from another client, or from the keypad, is reflected here within the normal
-  poll interval.
-
-## 2. Added discussion (quotes → consequences)
-
-| Quote | Meaning |
+| # | Requirement |
 |---|---|
-| "I used AI to generate this image from the website photos … Ideally once we get a workflow going I will send a PR request about new features." | Art will improve; keep art replaceable |
-| "Rather than T3000, we can put what actually shows in the label, it may be something like T3-BB" | Title on the drawing = the unit's own label, not "T3000" (D11) |
-| "checek the website" | Verify terminal layout against the product page |
-| "try to show real positions of the switches, real state of the leds and so on" | Geometry follows the device; lamp state is the real device state |
-| "Lets make the home page more informative, add a virtual device there and show the user the state of the device." | Home gets the faceplate ("virtual device") showing live state |
-| "This is for all devices, real and virtual. It will give the user at a glance overview of what is going on with his device" | Works for every device in the list (real and virtual), not only T3-BB |
+| R1 | Draw the faceplate for the device selected in the device tree. |
+| R2 | Resolve the hardware model from the device settings (`mini_type`), falling back to the device record (`product_class_id`, product name). |
+| R3 | Bind every lamp and rocker to its point row so a change made by another client shows on the next poll. Lamp colour and blink follow the hardware, not the theme. |
+| R4 | A rocker click writes the same output point the Outputs page writes, and shows a read-only state when the point is not writable or the panel is locked. |
+| R5 | Tag columns show the user's channel labels from the point rows. |
+| R6 | Every model draws the same layout with its own channel counts; the drawing height follows the row count. |
+| R7 | Works for every device in the list, real and virtual. |
+| R8 | An unresolved device type, or a type with no channels, shows an explanatory bar instead of an empty drawing. |
+| R9 | Port TX/RX lamps reflect the device's communication state. |
+| R10 | Device read failures are surfaced in the status bar; the panel-mismatch error links to the steps that load the device in T3000. |
 
-## 3. Artwork
+## 3. Acceptance criteria
 
-| Asset | What it is |
+- A user who knows the hardware reads "DO3 is on, COM1 is receiving" from Home without
+  opening Outputs or Variables.
+- Every channel on the drawing is labelled and lines up with its terminal.
+- Clicking a rocker writes the output point through the same path as an Outputs edit and
+  the state persists through the device poll.
+- A change from another client or from the device keypad appears within the poll interval.
+
+## 4. Layout reference artwork
+
+| Asset | Content |
 |---|---|
-| `Documentation/T3BB-panel-artwork.md` + `Documentation/images/t3bb-panel-artwork/` | Maurice's artwork package (`feature/t3bb-panel-artwork`): source screenshot 257×500, posterized `T3BB-flat-reference.png`, `T3BB-high-fidelity.svg` = **SVG wrapper around the embedded raster PNG** (not vector), proof crops, `trace_t3bb.py`, `capture_t3bb_shots.py` |
-| `T3-BB-faceplate-Rev1.svg` (in T3Copilot requirement folder) | 1040×1900 true vector faceplate (UI1–32, DO1–12, AO1–12, TAG columns, LCD/keypad, ports, footer) — the layout reference used for the native drawing |
+| `Documentation/T3BB-panel-artwork.md` + `Documentation/images/t3bb-panel-artwork/` | Screenshot, posterized PNG, SVG wrapper, trace and capture scripts |
+| `T3-BB-faceplate-Rev1.svg` (T3Copilot requirement folder) | 1040×1900 vector reference of the terminal faceplate |
 
-**Open (D18):** which artwork is canonical. The branch screenshot shows a software panel with
-numeric values; the Rev1 vector matches the physical terminal faceplate from issue #508.
-The implementation draws the faceplate natively (DOM/CSS, `03-ui-design.md`), so the
-artwork is only a layout/colour reference.
-
-## 4. Scope of this feature
-
-- **Home** — Virtual Device hero (faceplate + device state), device selector; no DB stats.
-- **Faceplate data binding** — model detection (`mini_type`), channel map, point values,
-  lamp/rocker/tag-column binding (design in `04-binding-design.md`).
+The faceplate is drawn natively in DOM/CSS (`03-ui-design.md`); the artwork is the layout
+and colour reference.
