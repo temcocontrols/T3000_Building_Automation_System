@@ -6940,11 +6940,11 @@ void CMainFrame::OnHelp()
 
 /* ======================= New T3000 Help / Report an Issue =====================
  * Help opens the published docs in a WebView2 window - a project page, not the org root:
- * https://temcocontrols.github.io/ is a 404, /temco-learn/ is required.
+ * https://temcocontrols.github.io/ is a 404, /T3000_Help/ is required.
  * Report an Issue opens the local report page (which needs the WebView2 host to capture the window
  * and read the runtime log) and posts to the issue form of this repository as its last step.
  * ========================================================================= */
-static const TCHAR c_szHelpAndLearnUrl[] = _T("https://temcocontrols.github.io/temco-learn/");
+static const TCHAR c_szHelpAndLearnUrl[] = _T("https://temcocontrols.github.io/T3000_Help/");
 
 /* Defined in BacnetWebView.cpp: shoots the application window for the report flow, before the report
    window opens. Plain extern rather than a header change, the same way HandleWebViewMsg is declared. */
