@@ -208,7 +208,7 @@ void CT3000App::UpdateDB()
 /// `CMFCMenuBar` is a toolbar, and `CWinAppEx` persists every toolbar's buttons - including their
 /// text - under HKCU\Software\<registry key>\<profile>\Workspace\MFCToolBar-<id>. On startup that
 /// saved text wins over T3000.rc, so renaming a menu item (for example "Documentation" ->
-/// "New T3000 Help") and rebuilding the exe changes nothing on a machine that has run T3000 before.
+/// "User Guide") and rebuilding the exe changes nothing on a machine that has run T3000 before.
 /// Removing those cached buttons once per build is what makes a .rc change visible - for new and
 /// existing installations alike. The build's file time is the marker, so ordinary restarts keep the
 /// user's own toolbar customisations.

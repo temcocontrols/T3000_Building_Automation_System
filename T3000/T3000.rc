@@ -11741,7 +11741,7 @@ BEGIN
     POPUP "&Help"
     BEGIN
         MENUITEM "Contents",                    ID_HELP
-        MENUITEM "New T3000 Help\tF1",          ID_HELP_AND_LEARN
+        MENUITEM "User Guide\tF1",              ID_HELP_AND_LEARN
         MENUITEM "&Report an Issue...",         ID_HELP_REPORT_ISSUE
         MENUITEM "Version History",             ID_VERSIONHISTORY
         MENUITEM "&About Software...",          ID_APP_ABOUT

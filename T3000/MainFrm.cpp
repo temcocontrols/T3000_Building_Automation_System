@@ -6950,7 +6950,7 @@ void CMainFrame::OnHelp()
     hWnd =  ::HtmlHelp(NULL, theApp.m_szHelpFile, HH_HELP_CONTEXT, IDH_TOPIC_OVERVIEW);
 }
 
-/* ======================= New T3000 Help / Report an Issue =====================
+/* ======================= User Guide / Report an Issue =========================
  * Help opens the published docs in a WebView2 window - a project page, not the org root:
  * https://temcocontrols.github.io/ is a 404, /T3000_Help/ is required.
  * Report an Issue opens the local report page (which needs the WebView2 host to capture the window
@@ -6991,12 +6991,12 @@ static CString GetWindowsVersionText()
 
 void CMainFrame::OnHelpAndLearn()
 {
-    /* New T3000 Help is the published documentation site, opened inside the WebView2 host so it
+    /* User Guide is the published documentation site, opened inside the WebView2 host so it
        stays inside T3000 instead of taking over the user's browser. Links that leave the site
        (GitHub, the forum) are handed to the default browser by the host's NewWindowRequested
        handler. */
     CString webviewUrl(c_szHelpAndLearnUrl);
-    CString webviewTitle(_T("New T3000 Help"));
+    CString webviewTitle(_T("User Guide"));
 
     auto webviewwindow = new BacnetWebViewAppWindow(IDM_CREATION_MODE_WINDOWED, wstring(webviewUrl), wstring(webviewTitle));
     auto result = BacnetWebViewAppWindow::RunMessagePump();
