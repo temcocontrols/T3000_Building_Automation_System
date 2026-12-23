@@ -20,10 +20,10 @@
 #include <windows.h>
 #include <vector>  
 
-/**
+/** 
  * @brief Global version of the T3000 application.
  */
-const unsigned int g_versionNO = 20261106;      // PROJECT_VERSION
+const unsigned int g_versionNO = 20261221;      // PROJECT_VERSION
 
 
 #ifdef _DEBUG

@@ -52,6 +52,7 @@ public:
 	virtual void OnCancel();
 	void Fresh_One_Item(int row);
 	void Reset_Input_Rect();
+	void ShowFromMenu();
 	int m_latest_protocol;
 	// Mark whether it has been maximized;
 	bool window_max; // 标记是否已经最大化;

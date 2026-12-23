@@ -256,7 +256,7 @@ void CBacnetAddVirtualDevice::OnCbnSelchangeComboVirtualPidName()
 		CString temp_serial;
 		GetDlgItem(IDC_EDIT_VIRTUAL_SERIAL_NUMBER)->GetWindowTextW(temp_serial);
 		CString Temp_name;
-		Temp_name.Format(_T("%s-%s(VD)"), m_product_iocount.at(nSel).cs_name, temp_serial);
+		Temp_name.Format(_T("%s-%s(Virtual)"), m_product_iocount.at(nSel).cs_name, temp_serial);
 		GetDlgItem(IDC_EDIT_VIRTUAL_LABEL_NAME)->SetWindowTextW(Temp_name);
 
 		CString cs_ai_count;

@@ -2394,8 +2394,7 @@ int GetPrivateData_Blocking(uint32_t deviceid,uint8_t command,uint8_t start_inst
             return -1;
         }
     }
-
-
+ 
 
     int send_status = true;
     if (g_protocol_support_ptp == PROTOCOL_MB_PTP_TRANSFER) //如果支持 转接头协议 ，并且默认重试10次，就改默认3次，没必要那么久;
@@ -5336,6 +5335,7 @@ int Bacnet_PrivateData_Deal(char * bacnet_apud_point, uint32_t len_value_type, b
                 {
                     memcpy(&g_Device_Basic_Setting[s_Basic_Setting.reg.panel_number], &s_Basic_Setting, sizeof(Str_Setting_Info));
                 }
+
             }
 
         return READ_SETTING_COMMAND;
@@ -7488,7 +7488,7 @@ void Inial_Product_Menu_map()
         case PM_MINIPANEL_ARM:
         case PM_ESP32_T3_SERIES:
         {
-            unsigned char  temp[20] = { 1,1,1,1,  1,1,1,1,  1,1,1,1,   1,1,1,1  ,1,0,0,0 };
+            unsigned char  temp[20] = { 1,1,1,1,  1,1,1,1,  1,1,1,1,   1,1,1,1  ,1,1,0,0 };
             memcpy(product_menu[i], temp, 20);
         }
             break;
@@ -9340,7 +9340,7 @@ int AddNetDeviceForRefreshList(BYTE* buffer, int nBufLen,  sockaddr_in& siBind)
 
 	if((debug_item_show == DEBUG_SHOW_ALL) || (debug_item_show == DEBUG_SHOW_SCAN_ONLY))
 	{
-		g_Print.Format(_T("Serial = %12u     ID = %d ,ip = %s  , Product name : %s ,Name:%s, obj = %u ,panel = %u,isp_mode = %d，pserial = %u"),nSerial,temp_data.reg.modbus_id,nip_address ,nproduct_name, cs_temp_label,temp.object_instance,temp.panal_number,temp_data.reg.isp_mode, temp_data.reg.parent_serial_number);
+		g_Print.Format(_T("Serial = %12u     ID = %d ,ip = %s  , Product name : %s ,Name:%s, obj = %u ,panel = %u,isp_mode = %d , pserial = %u"),nSerial,temp_data.reg.modbus_id,nip_address ,nproduct_name, cs_temp_label,temp.object_instance,temp.panal_number,temp_data.reg.isp_mode, temp_data.reg.parent_serial_number);
 		DFTrace(g_Print);
 	}
 
@@ -19000,6 +19000,38 @@ BOOL IsRectOnAnyMonitor(const RECT& rc)
 	POINT pt = { rc.left + dx / 2, rc.top + dy / 2 };
 	hMon = ::MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
 	return hMon != NULL;
+}
+
+BOOL IsWindowAttachMaximized(HWND hwnd)
+{
+	if (!::IsWindow(hwnd))
+		return FALSE;
+	if (::IsZoomed(hwnd))
+		return TRUE;
+
+	WINDOWPLACEMENT wp;
+	wp.length = sizeof(WINDOWPLACEMENT);
+	if (::GetWindowPlacement(hwnd, &wp) && wp.showCmd == SW_SHOWMAXIMIZED)
+		return TRUE;
+
+	if (!::IsWindow(BacNet_hwd))
+		return FALSE;
+
+	RECT bac;
+	RECT now;
+	::GetWindowRect(BacNet_hwd, &bac);
+	::GetWindowRect(hwnd, &now);
+	const int bacW = bac.right - bac.left;
+	const int bacH = (bac.bottom - bac.top) - DELTA_HEIGHT;
+	const int nowW = now.right - now.left;
+	const int nowH = now.bottom - now.top;
+	if (bacW < 100 || bacH < 80 || nowW < 100 || nowH < 80)
+		return FALSE;
+
+	return abs(now.left - bac.left) <= 12
+		&& abs(now.top - bac.top) <= 12
+		&& abs(nowW - bacW) <= 30
+		&& abs(nowH - bacH) <= 30;
 }
 
 

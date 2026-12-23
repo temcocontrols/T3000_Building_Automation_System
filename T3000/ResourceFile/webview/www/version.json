@@ -1,0 +1,10 @@
+{
+  "version": "26.1217.01",
+  "gitSha": "3d2e73f9c769a4ff1b5ff75a94df65d46788aacb",
+  "buildTime": "2026-12-17T08:07:48.200Z",
+  "kinds": [
+    "ui",
+    "api",
+    "t3web"
+  ]
+}

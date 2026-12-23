@@ -83,10 +83,55 @@ DWORD WINAPI  _WaitScanThread(LPVOID lpVoid);
 DWORD WINAPI  Detect_Mstp_thread(LPVOID lpVoid);
 UINT _ScanOldNC(LPVOID pParam);
 void Show_Scan_Data(LPCTSTR nstrInfo ,unsigned int nitem);
+
+// 挂起创建，先关掉自动删除再恢复。否则线程可能在返回 AfxBeginThread 之前就结束并 delete this。
+static CWinThread* BeginScanThread(AFX_THREADPROC pfn, LPVOID pParam)
+{
+	CWinThread* pThread = AfxBeginThread(pfn, pParam, THREAD_PRIORITY_NORMAL, 0, CREATE_SUSPENDED);
+	if (pThread != NULL)
+	{
+		pThread->m_bAutoDelete = FALSE;
+		pThread->ResumeThread();
+	}
+	return pThread;
+}
+
+// 扫描完成后线程对象还在（m_bAutoDelete 已关）。不能对已经自己 delete 的 CWinThread 调 TerminateThread。
+static void DestroyScanThread(CWinThread*& pThread)
+{
+	if (pThread == NULL)
+		return;
+	HANDLE h = pThread->m_hThread;
+	if (h != NULL && WaitForSingleObject(h, 0) == WAIT_TIMEOUT)
+	{
+		TerminateThread(h, 0);
+		WaitForSingleObject(h, 2000);
+	}
+	delete pThread;
+	pThread = NULL;
+}
+
+static void CloseScanHandle(HANDLE& hThread)
+{
+	HANDLE h = hThread;
+	if (h == NULL)
+		return;
+	DWORD dwWait = WaitForSingleObject(h, 0);
+	if (dwWait == WAIT_TIMEOUT)
+	{
+		TerminateThread(h, 0);
+		WaitForSingleObject(h, 2000);
+	}
+	if (dwWait == WAIT_OBJECT_0 || dwWait == WAIT_TIMEOUT)
+		CloseHandle(h);
+	if (hThread == h)
+		hThread = NULL;
+}
 CTStatScanner::CTStatScanner(void)
     :m_bComScanRunning(TRUE)
 {
     m_bStopScan = FALSE;
+    m_bIgnoreComScan = FALSE;
     m_pScanNCThread = NULL;
     m_pScanTstatThread = NULL;
     //m_pScanTstatOneByOneThread=NULL;
@@ -120,6 +165,10 @@ CTStatScanner::CTStatScanner(void)
 	is_delete_tstat_scanner = false;
 	exsit_serial_array = NULL;
 	serial_array_length = 0;
+	m_pScanTCP_to_485Thread = NULL;
+	m_pScanRemoteIPThread = NULL;
+	m_pScanThirdPartyBacnetIPThread = NULL;
+	m_pCheckSubnetThread = NULL;
     m_saving_data = false;
     controller_counter = 0;
 }
@@ -137,11 +186,20 @@ CTStatScanner::~CTStatScanner(void)
 
 
 	is_delete_tstat_scanner = true;
+	// 这些 CWinThread 由 BeginScanThread 持有。扫描结束再 TerminateThread(指针)
+	// 会读到已释放对象；ID_SCAN 还在工具栏 SendMessage 里，调试器就停在 OnCommand。
+	DestroyScanThread(m_pScanNCThread);
+	DestroyScanThread(m_pScanTCP_to_485Thread);
+	DestroyScanThread(m_pScanTstatThread);
+	DestroyScanThread(m_pScanRemoteIPThread);
+	CloseScanHandle(hdetect_mstp_thread);
+	CloseScanHandle(m_pScanBacnetIPThread);
+	CloseScanHandle(m_pScanThirdPartyBacnetIPThread);
+
     if (m_eScanNCEnd != NULL)
     {
         delete m_eScanNCEnd;
 		m_eScanNCEnd = NULL;
-		TerminateThread(m_pScanNCThread,0);m_pScanNCThread = NULL;
 		  TRACE(_T("m_eScanNCEnd delete! \n"));
     }
 
@@ -149,42 +207,36 @@ CTStatScanner::~CTStatScanner(void)
     {
         delete m_eScan_tcp_to_485_End;
         m_eScan_tcp_to_485_End = NULL;
-        TerminateThread(m_pScanTCP_to_485Thread, 0);m_pScanTCP_to_485Thread = NULL;
-        
     }
 
     if (m_eScanOldNCEnd != NULL)
     {
         delete m_eScanOldNCEnd;
-        //m_eScanComEnd = NULL;
+        m_eScanOldNCEnd = NULL;
 
     }
     if (m_eScanComEnd != NULL)
     {
         delete m_eScanComEnd ;
 		m_eScanComEnd = NULL;
-		TerminateThread(m_pScanTstatThread,0);m_pScanTstatThread=NULL;
         //m_eScanNetEnd = NULL;
-    }
-
-    if (hdetect_mstp_thread != NULL)
-    {
-        TerminateThread(hdetect_mstp_thread, 0);
-        hdetect_mstp_thread = NULL;
     }
 
     if(m_eScanBacnetIpEnd !=NULL)
     {
         delete m_eScanBacnetIpEnd;
+        m_eScanBacnetIpEnd = NULL;
     }
     if (m_eScanThirdPartyBacnetIpEnd != NULL)
     {
         delete m_eScanThirdPartyBacnetIpEnd;
+        m_eScanThirdPartyBacnetIpEnd = NULL;
     }
-    
+
     if(m_eScanRemoteIPEnd !=NULL)
     {
         delete m_eScanRemoteIPEnd;
+        m_eScanRemoteIPEnd = NULL;
     }
 
 	if (exsit_serial_array != NULL)
@@ -202,6 +254,8 @@ CTStatScanner::~CTStatScanner(void)
 // delete	m_eScanComOneByOneEnd;
 // 	}
 
+	try { m_q.finalize(); } catch (...) {}
+	try { m_table.finalize(); } catch (...) {}
    m_SqliteDBBuilding.closedb();
     //t_pCon->Close();
     Release();
@@ -240,25 +294,29 @@ void CTStatScanner::Release() // this function never be used
     m_szNetNodes.clear();
 
 
-    if( WaitForSingleObject(m_eScanComEnd, 0) != WAIT_OBJECT_0 )
+    if (m_eScanComEnd != NULL && WaitForSingleObject(m_eScanComEnd, 0) != WAIT_OBJECT_0)
     {
         SetEvent(m_eScanComEnd);
-        TerminateThread(m_pScanTstatThread,0);
+        if (m_pScanTstatThread != NULL)
+            TerminateThread(m_pScanTstatThread,0);
     }
-    if( WaitForSingleObject(m_eScanBacnetIpEnd, 0) != WAIT_OBJECT_0 )
+    if (m_eScanBacnetIpEnd != NULL && WaitForSingleObject(m_eScanBacnetIpEnd, 0) != WAIT_OBJECT_0)
     {
         SetEvent(m_eScanBacnetIpEnd);
-        TerminateThread(m_pScanBacnetIPThread,0);
+        if (m_pScanBacnetIPThread != NULL)
+            TerminateThread(m_pScanBacnetIPThread,0);
     }
-    if( WaitForSingleObject(m_eScanRemoteIPEnd, 0) != WAIT_OBJECT_0 )
+    if (m_eScanRemoteIPEnd != NULL && WaitForSingleObject(m_eScanRemoteIPEnd, 0) != WAIT_OBJECT_0)
     {
         SetEvent(m_eScanRemoteIPEnd);
-        TerminateThread(m_pScanRemoteIPThread,0);
+        if (m_pScanRemoteIPThread != NULL)
+            TerminateThread(m_pScanRemoteIPThread,0);
     }
-    if (WaitForSingleObject(m_eScanThirdPartyBacnetIpEnd, 0) != WAIT_OBJECT_0)
+    if (m_eScanThirdPartyBacnetIpEnd != NULL && WaitForSingleObject(m_eScanThirdPartyBacnetIpEnd, 0) != WAIT_OBJECT_0)
     {
         SetEvent(m_eScanThirdPartyBacnetIpEnd);
-        TerminateThread(m_pScanThirdPartyBacnetIPThread, 0);
+        if (m_pScanThirdPartyBacnetIPThread != NULL)
+            TerminateThread(m_pScanThirdPartyBacnetIPThread, 0);
     }
     
 
@@ -272,20 +330,23 @@ void CTStatScanner::Release() // this function never be used
 // 	SetEvent(m_eScanComOneByOneEnd);
 // 	TerminateThread(m_pScanTstatOneByOneThread,0);
 // 	}
-    if(WaitForSingleObject(m_eScanNCEnd, 0) != WAIT_OBJECT_0 )
+    if (m_eScanNCEnd != NULL && WaitForSingleObject(m_eScanNCEnd, 0) != WAIT_OBJECT_0)
     {
         SetEvent(m_eScanNCEnd);
-        TerminateThread(m_pScanNCThread,0);
+        if (m_pScanNCThread != NULL)
+            TerminateThread(m_pScanNCThread,0);
     }
 
 
-    if(WaitForSingleObject(m_eScanOldNCEnd, 0) != WAIT_OBJECT_0 )
+    if (m_eScanOldNCEnd != NULL && WaitForSingleObject(m_eScanOldNCEnd, 0) != WAIT_OBJECT_0)
     {
         SetEvent(m_eScanOldNCEnd);
-        TerminateThread(m_pScanNCThread,0);
+        if (m_pScanNCThread != NULL)
+            TerminateThread(m_pScanNCThread,0);
     }
 
-    if (WaitForSingleObject(m_eScan_tcp_to_485_End, 0) != WAIT_OBJECT_0)
+    // 析构函数已经 delete 并清空这些事件。空指针不能再等，也不能 SetEvent。
+    if (m_eScan_tcp_to_485_End != NULL && WaitForSingleObject(m_eScan_tcp_to_485_End, 0) != WAIT_OBJECT_0)
     {
         SetEvent(m_eScan_tcp_to_485_End);
         //TerminateThread(m_pScanNCThread, 0);
@@ -318,7 +379,7 @@ void CTStatScanner::SetComPort(int nCom)
 BOOL CTStatScanner::ScanNetworkDevice()
 {
 
-    m_pScanNCThread = AfxBeginThread(_ScanNCByUDPFunc,this);//lsc
+    m_pScanNCThread = BeginScanThread(_ScanNCByUDPFunc,this);//lsc
 
     // This is for scanning TSTAT under NC
     CWinThread * pTempThread= AfxBeginThread(_ScanOldNC, this);//这个是为扫描NC下面的TSTAT
@@ -329,7 +390,7 @@ BOOL CTStatScanner::ScanNetworkDevice()
 
 BOOL CTStatScanner::ScanTCPtoRS485SubPort()
 {
-    m_pScanTCP_to_485Thread = AfxBeginThread(SCAN_TCP_TO485_THREAD, this);//lsc
+    m_pScanTCP_to_485Thread = BeginScanThread(SCAN_TCP_TO485_THREAD, this);//lsc
 
 
 
@@ -386,7 +447,7 @@ BOOL CTStatScanner::ScanComDevice()//02
 
 
 
-    m_pScanTstatThread = AfxBeginThread(_ScanTstatThread2,this);
+    m_pScanTstatThread = BeginScanThread(_ScanTstatThread2,this);
     return TRUE;
 }
 
@@ -515,6 +576,62 @@ DWORD WINAPI   CTStatScanner::ScanTCPSubPortThreadNoCritical(LPVOID lpVoid)
     return 1;
 }
 
+// 把尚未结束的串口项标成跳过。nComPort<=0 表示全部串口。
+static void MarkSerialPortScanIgnored(int nComPort)
+{
+    const char* pszNote = "Serial port scan ignored";
+    for (int j = 0; j < (int)m_scan_info.size(); j++)
+    {
+        if (m_scan_info.at(j).scan_mode != SCAN_BY_SERIAL_PORT)
+            continue;
+        if (nComPort > 0 && m_scan_info.at(j).scan_com_port != nComPort)
+            continue;
+        int nStatus = m_scan_info.at(j).scan_status;
+        if (nStatus == SCAN_STATUS_FINISHED || nStatus == SCAN_STATUS_FAILED || nStatus == SCAN_STATUS_SKIP)
+            continue;
+        m_scan_info.at(j).scan_skip = true;
+        m_scan_info.at(j).scan_status = SCAN_STATUS_SKIP;
+        memset(m_scan_info.at(j).scan_notes, 0, 250);
+        memcpy(m_scan_info.at(j).scan_notes, pszNote, strlen(pszNote));
+    }
+}
+
+BOOL CTStatScanner::LoadIgnoreSerialPortScan()
+{
+    int nValue = GetPrivateProfileInt(_T("Scan"), _T("IgnoreSerialPort"), 0, g_cstring_ini_path);
+    return (nValue != 0) ? TRUE : FALSE;
+}
+
+void CTStatScanner::SaveIgnoreSerialPortScan(BOOL bIgnore)
+{
+    WritePrivateProfileString(_T("Scan"), _T("IgnoreSerialPort"),
+        bIgnore ? _T("1") : _T("0"), g_cstring_ini_path);
+}
+
+void CTStatScanner::AbortComScan()
+{
+    // 只通知串口线程收尾。不置 g_bCancelScan / m_bStopScan，网络扫描按原流程继续。
+    // m_eScanComEnd 仍由串口线程退出后设置，避免串口还在收发时网络 Modbus 同时打开。
+    m_bIgnoreComScan = TRUE;
+    Set_Test_Comport_Status(1);
+    MarkSerialPortScanIgnored(0);
+}
+
+// 串口长等待拆成短睡眠，勾选忽略后尽快返回。未勾选时总等待时间不变。
+static BOOL SleepOrIgnoreCom(CTStatScanner* pScan, DWORD dwMs)
+{
+    DWORD dwLeft = dwMs;
+    while (dwLeft > 0)
+    {
+        if (pScan->m_bIgnoreComScan)
+            return TRUE;
+        DWORD dwStep = (dwLeft > 100) ? 100 : dwLeft;
+        Sleep(dwStep);
+        dwLeft -= dwStep;
+    }
+    return pScan->m_bIgnoreComScan ? TRUE : FALSE;
+}
+
 DWORD WINAPI   CTStatScanner::ScanComThreadNoCritical(LPVOID lpVoid)
 {
     DWORD nthreadid = GetCurrentThreadId();
@@ -533,6 +650,8 @@ DWORD WINAPI   CTStatScanner::ScanComThreadNoCritical(LPVOID lpVoid)
 
     do
     {
+        if (pScan->m_bIgnoreComScan)
+            break;
         Sleep(100);
     } while (hdetect_mstp_thread != NULL);
     //if (ncount == 0)
@@ -552,6 +671,10 @@ DWORD WINAPI   CTStatScanner::ScanComThreadNoCritical(LPVOID lpVoid)
         // Used for detecting serial port MSTP data
         baudrate_def temp_baudrate_ret[20] = { 0 }; //用于检测串口MSTP数据
         int com_port = _wtoi(tc);
+
+        // 已要求忽略串口：不要打开 COM，也不要做 Test_Comport
+        if (pScan->m_bIgnoreComScan)
+            goto endcritical_thread;
 
         for (int j = 0; j < m_scan_info.size(); j++)
         {
@@ -583,7 +706,7 @@ DWORD WINAPI   CTStatScanner::ScanComThreadNoCritical(LPVOID lpVoid)
         int test_com_ret = 0;
         test_com_ret = Test_Comport(com_port, temp_baudrate_ret);
         //if()
-        if (g_bCancelScan)
+        if (g_bCancelScan || pScan->m_bIgnoreComScan)
         {
             goto endcritical_thread;
         }
@@ -698,7 +821,7 @@ DWORD WINAPI   CTStatScanner::ScanComThreadNoCritical(LPVOID lpVoid)
 
                     continue;
                 }
-                if (g_bCancelScan)
+                if (g_bCancelScan || pScan->m_bIgnoreComScan)
                 {
                     goto endcritical_thread;
                 }
@@ -716,6 +839,8 @@ DWORD WINAPI   CTStatScanner::ScanComThreadNoCritical(LPVOID lpVoid)
                     m_scan_info.at(scan_item).scan_status = SCAN_STATUS_RUNNING;
                     pScan->background_binarysearch(n, scan_item, m_scan_info.at(j).scan_baudrate);	//lsc comscan new cold
                     close_com_nocritical(n);
+                    if (pScan->m_bIgnoreComScan)
+                        goto endcritical_thread;
                     m_scan_info.at(scan_item).scan_status = SCAN_STATUS_FINISHED;
                     memcpy(m_scan_info.at(scan_item).scan_notes, "Scan finished", strlen("Scan finished"));
                     memset(m_scan_info.at(scan_item).scan_notes, 0, 250);
@@ -742,6 +867,8 @@ DWORD WINAPI   CTStatScanner::ScanComThreadNoCritical(LPVOID lpVoid)
 
     //g_ScnnedNum = 254;
 endcritical_thread:
+    if (pScan->m_bIgnoreComScan)
+        MarkSerialPortScanIgnored(_wtoi(tc));
     CloseHandle(hScanComData[ncount]);
     // Clear handles and thread IDs
     //清空 句柄和线程ID；
@@ -755,7 +882,7 @@ endcritical_thread:
 
 void CTStatScanner::background_binarysearch(int nComPort,int nItem,int nbaudrate)
 {
-    if (g_bCancelScan)
+    if (g_bCancelScan || m_bIgnoreComScan)
     {
         return;
     }
@@ -1324,7 +1451,7 @@ void CTStatScanner::modbusip_to_modbus485(int nComPort, int nBaudrate, LPCTSTR s
 int CTStatScanner::binarySearchforComDevice(int nComPort, bool bForTStat, BYTE devLo, BYTE devHi, int nItem , int nbaudrate)
 {
 
-    if (m_bStopScan)
+    if (m_bStopScan || m_bIgnoreComScan)
     {
 
 
@@ -1361,6 +1488,8 @@ int CTStatScanner::binarySearchforComDevice(int nComPort, bool bForTStat, BYTE d
 
 
     int a = g_CheckTstatOnline_nocritical(devLo, devHi, bForTStat, nComPort);
+    if (m_bIgnoreComScan)
+        return 0;
     // BACnet protocol exists on the bus, modbus protocol cannot scan
     if(a ==-6)//总线上存在bacnet协议，modbus协议无法扫描;
     {
@@ -1386,7 +1515,11 @@ int CTStatScanner::binarySearchforComDevice(int nComPort, bool bForTStat, BYTE d
             ((CMFCStatusBar *) AfxGetMainWnd()->GetDescendantWindow(AFX_IDW_STATUS_BAR))->SetPaneText(0,str.GetString());
         }
 
+        if (m_bIgnoreComScan)
+            return 0;
         a= g_CheckTstatOnline_nocritical(devLo,devHi, bForTStat, nComPort);
+        if (m_bIgnoreComScan)
+            return 0;
         strlog.Format(_T("Sending scan broadcast command by com%d to ID From %d to %d"),nComPort,devLo,devHi);
         //write_T3000_log_file(strlog);
 
@@ -2565,7 +2698,11 @@ UINT _ScanTstatThread2(LPVOID pParam)
     bool all_com_finished = false;
     while (all_com_finished == false)
     {
-        Sleep(1000);
+        // 未要求忽略时仍每秒看一次。忽略时缩短轮询，线程一退出就放开后面的网络步骤。
+        if (pScan->m_bIgnoreComScan)
+            Sleep(100);
+        else
+            Sleep(1000);
         bool b_not_finished = false;
         if (g_bCancelScan)
         {
@@ -4200,10 +4337,22 @@ void CTStatScanner::ScanAll()
 
     b_pause_refresh_tree = SCANALL;
 
-     // Detect serial port data
-     ScanDetectComData();//检测串口数据;
+    // 上次勾选了忽略串口：本次不启动 COM 扫描，并提前放开等串口结束的网络后续步骤
+    m_bIgnoreComScan = LoadIgnoreSerialPortScan();
+    if (m_bIgnoreComScan)
+    {
+        MarkSerialPortScanIgnored(0);
+        m_com_scan_end = true;
+        if (m_eScanComEnd != NULL)
+            m_eScanComEnd->SetEvent();
+    }
+    else
+    {
+        // Detect serial port data
+        ScanDetectComData();//检测串口数据;
 
-    ScanComDevice();
+        ScanComDevice();
+    }
 
 
     ScanNetworkDevice();
@@ -4665,7 +4814,7 @@ BOOL CTStatScanner::ScanRemoteIPDevice()
 {
 
 
-    m_pScanRemoteIPThread = AfxBeginThread(_ScanRemote_IP_Thread,this);
+    m_pScanRemoteIPThread = BeginScanThread(_ScanRemote_IP_Thread,this);
     return 1;
 }
 
@@ -5106,17 +5255,31 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
     CppSQLite3Table table;
     CppSQLite3Query q;
     int n_count = 0;
+    int last_poll_node = 0;
+    int ready_to_read_count = 0;
+    unsigned char mstp_add[255] = { 0 };
+    unsigned char mstp_count = 0;
     CString strInfo1;
     CString strInfo;
     while ((pScan->m_com_scan_end == false) && (n_count < 60))
     {
         n_count++;
-        Sleep(1000);
+        if (pScan->m_bIgnoreComScan)
+        {
+            for (int w = 0; w < 10 && pScan->m_com_scan_end == false; w++)
+                Sleep(100);
+        }
+        else
+            Sleep(1000);
     }
    // Wait for serial port Modbus communication scanning to complete
    // WaitForSingleObject(pScan->m_eScanComEnd->m_hObject, INFINITE);  //等待串口 modbus通讯扫描完毕;
    // pScan->m_eScanComEnd->SetEvent();   // 用完这个通知后要释放 因为BACNET 转 modbus 的 那个线程也在判断这个信号 是否有被通知;
-    Sleep(2000);
+    // 已要求忽略串口时丢掉探测结果，避免接着打开 COM 做 MSTP。未忽略时仍等待 2 秒。
+    if (pScan->m_bIgnoreComScan)
+        m_com_mstp_detect.clear();
+    else if (SleepOrIgnoreCom(pScan, 2000))
+        m_com_mstp_detect.clear();
 
 
     // Clear residual data from previous scan
@@ -5153,7 +5316,10 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
         {
             pScan->m_eScanBacnetIpEnd->SetEvent();
         }
-        temphandle1 = Get_RS485_Handle();
+        // 忽略串口时没有打开过扫描用的 COM，不能关掉程序原来的串口句柄
+        temphandle1 = NULL;
+        if (!pScan->m_bIgnoreComScan)
+            temphandle1 = Get_RS485_Handle();
         if (temphandle1 != NULL)
         {
             Set_Thread1_Status(0);
@@ -5166,6 +5332,13 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
             Set_RS485_Handle(NULL);
         }
         m_scan_info.at(scan_bacnet_ip_item).scan_status = SCAN_STATUS_FINISHED;
+        if (pScan->m_bIgnoreComScan)
+        {
+            const char* pszNote = "Serial port scan ignored";
+            m_scan_info.at(scan_bacnet_ip_item).scan_status = SCAN_STATUS_SKIP;
+            memset(m_scan_info.at(scan_bacnet_ip_item).scan_notes, 0, 250);
+            memcpy(m_scan_info.at(scan_bacnet_ip_item).scan_notes, pszNote, strlen(pszNote));
+        }
         pScan->m_pScanBacnetIPThread = NULL;
         return 1;
     }
@@ -5213,12 +5386,12 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
     }
     TRACE(_T("Now scan with COM%d\r\n"),temp_port);
     // Wait a few seconds for MSTP token to start running
-    Sleep(5000);//等待几秒让MSTP 的token 运行起来.
-    int last_poll_node = 0;
-    unsigned char mstp_add[255] = { 0 };
-    unsigned char mstp_count = 0;
+    if (SleepOrIgnoreCom(pScan, 5000))//等待几秒让MSTP 的token 运行起来.
+        goto end_mstp_thread;
     for (int i=0; i<30; i++)
     {
+        if (pScan->m_bIgnoreComScan)
+            break;
         mstp_port_struct_t Temp_MSTP_Port;
         Get_MSTP_STRUCT(&Temp_MSTP_Port);
         //TRACE("", Temp_MSTP_Port.);
@@ -5231,7 +5404,8 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
             char temp_char[250];
             WideCharToMultiByte(CP_ACP, 0, strInfo.GetBuffer(), -1, temp_char, 250, NULL, NULL);
             memcpy(m_scan_info.at(scan_bacnet_ip_item).scan_notes, temp_char, 250);
-            Sleep(5000);
+            if (SleepOrIgnoreCom(pScan, 5000))
+                break;
         }
 
         last_poll_node = Temp_MSTP_Port.Poll_Station;
@@ -5250,7 +5424,8 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
         WideCharToMultiByte( CP_ACP, 0, strInfo.GetBuffer(), -1, temp_char, 250, NULL, NULL );
         memcpy(m_scan_info.at(scan_bacnet_ip_item).scan_notes,temp_char,250);
         Send_WhoIs_Global(-1,-1);
-        Sleep(2000);
+        if (SleepOrIgnoreCom(pScan, 2000))
+            break;
         m_scan_info.at(scan_bacnet_ip_item).scan_found = m_bac_handle_Iam_data.size();
         if ((m_bac_handle_Iam_data.size() > 0) &&
             (m_bac_handle_Iam_data.size() >= mstp_count) &&
@@ -5262,8 +5437,10 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
         }
     }
 
+    if (pScan->m_bIgnoreComScan)
+        goto end_mstp_thread;
 
-        int ready_to_read_count =	m_bac_handle_Iam_data.size();
+        ready_to_read_count =	m_bac_handle_Iam_data.size();
         m_temp_com_data = m_bac_handle_Iam_data;
 
 
@@ -5280,6 +5457,8 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
         TRACE(_T("gloab scan = %d\r\n"),ready_to_read_count);
         for (int i=0; i<ready_to_read_count; i++)
         {
+            if (pScan->m_bIgnoreComScan)
+                break;
             unsigned short test_array[1000];
             int ntest_ret = 0;
 
@@ -5335,8 +5514,11 @@ DWORD WINAPI   CTStatScanner::_ScanBacnetMSTPThread(LPVOID lpVoid)
                 }
                 Sleep(200);
             }
-            Sleep(1000);
+            if (SleepOrIgnoreCom(pScan, 1000))
+                break;
         }
+    if (pScan->m_bIgnoreComScan)
+        goto end_mstp_thread;
 
 
 

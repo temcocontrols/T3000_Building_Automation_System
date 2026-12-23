@@ -205,6 +205,11 @@ public:
 	void Initial_Scan_Info();
     void NetWork_Sub_Scan_Info();
 	void ScanAll();
+	// 读取/保存“忽略串口扫描”。勾选后下次扫描不再启动 COM 扫描。
+	static BOOL LoadIgnoreSerialPortScan();
+	static void SaveIgnoreSerialPortScan(BOOL bIgnore);
+	// 扫描过程中勾选：只通知串口线程结束，不停止网络扫描。
+	void AbortComScan();
 	void WaitScan();//scan
 	int  m_scantype;
 	void CombineScanResult();
@@ -251,6 +256,8 @@ public:
 
 	// Force end SCAN, stop two search threads when user chooses exit
 	BOOL								m_bStopScan;					// 强制结束SCAN，由用户选择exit时，停止两个搜索线程
+	// 为 TRUE 时只结束串口扫描（含本次中途停止，以及下次直接跳过 COM）
+	volatile BOOL						m_bIgnoreComScan;
 	// Network scan completed
 	BOOL								m_bNetScanFinish;			// 网络scan完成
 	BOOL m_isChecksubnet;

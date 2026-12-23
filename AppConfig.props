@@ -16,7 +16,8 @@
         <AppConfigName>$(AppOutputName)_config.ini</AppConfigName>
         <AppConfigNameString>"$(AppOutputName)_config.ini"</AppConfigNameString>
         <AppLegalCopyright>$(AppOutputName). All rights reserved.</AppLegalCopyright>
-        <AppUpdateRaw>Update $(AppOutputName)</AppUpdateRaw>
+        <AppUpdateRaw>Update $(AppOutputName) Software</AppUpdateRaw>
+        <AppUpdateString>"Update $(AppOutputName) Software"</AppUpdateString>
         <AppScanRaw>$(AppOutputName) Scanning</AppScanRaw>
         <AppHelpRaw>$(AppOutputName) Help</AppHelpRaw>
         <AppImportLowerRaw>Import data from database of $(AppOutputName) version LOWER than ver2.5.0.0.</AppImportLowerRaw>

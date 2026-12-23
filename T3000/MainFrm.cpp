@@ -3897,6 +3897,18 @@ void CMainFrame::OnScanDevice()
         AfxMessageBox(_T("Please Select a main building first."));
         return;
     }
+    // 工具栏用 SendMessage 发 ID_SCAN。结果对话框的消息循环还在这条命令里面，
+    // 再进一次会把正在用的扫描器删掉，调试器仍停在 CFrameWndEx::OnCommand。
+    static bool s_inScanDevice = false;
+    if (s_inScanDevice)
+        return;
+    struct ScanDeviceScope
+    {
+        bool* pFlag;
+        ScanDeviceScope(bool* p) : pFlag(p) { *pFlag = true; }
+        ~ScanDeviceScope() { *pFlag = false; }
+    } guard(&s_inScanDevice);
+
     m_bScanFinished=FALSE;
     m_bScanALL=FALSE;
     g_bPauseMultiRead=TRUE;
@@ -12515,13 +12527,7 @@ void CMainFrame::OnControlInputs()
 
         if(pDialog[WINDOW_INPUT] != NULL)
         {
-            if(pDialog[WINDOW_INPUT]->IsWindowVisible() == false)
-            {
-				//((CBacnetInput *) pDialog[WINDOW_INPUT])->Reset_Input_Rect();
-                pDialog[WINDOW_INPUT]->ShowWindow(SW_SHOW);
-                ((CBacnetInput*)pDialog[WINDOW_INPUT])->RestoreWindowPosition();
-
-            }
+            ((CBacnetInput*)pDialog[WINDOW_INPUT])->ShowFromMenu();
 
 
             //((CDialogCM5_BacNet*)m_pViews[DLG_BACNET_VIEW])->m_bac_main_tab.SetFocus();
@@ -12961,11 +12967,7 @@ void CMainFrame::OnControlOutputs()
 
         if(pDialog[WINDOW_OUTPUT] != NULL)
         {
-            if(pDialog[WINDOW_OUTPUT]->IsWindowVisible() == false)
-            {
-                pDialog[WINDOW_OUTPUT]->ShowWindow(SW_SHOW);
-                Output_Window->RestoreWindowPosition();
-            }
+            Output_Window->ShowFromMenu();
 
             ((CDialogCM5_BacNet*)m_pViews[DLG_BACNET_VIEW])->m_bac_main_tab.SetCurSel(WINDOW_OUTPUT);
             Output_Window->m_output_list.SetFocus();   
@@ -13036,13 +13038,7 @@ void CMainFrame::OnControlVariables()
 
         if(pDialog[WINDOW_VARIABLE] != NULL)
         {
-            if(pDialog[WINDOW_VARIABLE]->IsWindowVisible() == false)
-            {
-				//Variable_Window->Reset_Variable_Rect();
-                pDialog[WINDOW_VARIABLE]->ShowWindow(SW_SHOW);
-                Variable_Window->RestoreWindowPosition();
-
-            }
+            Variable_Window->ShowFromMenu();
             ((CDialogCM5_BacNet*)m_pViews[DLG_BACNET_VIEW])->m_bac_main_tab.SetCurSel(WINDOW_VARIABLE);
             Variable_Window->m_variable_list.SetFocus();  
             bacnet_view_number = TYPE_VARIABLE;
@@ -13090,11 +13086,7 @@ void CMainFrame::OnControlVariables()
             bacnet_view_number = TYPE_VARIABLE;
             global_interface = BAC_VAR;
 
-            if (pDialog[WINDOW_VARIABLE]->IsWindowVisible() == false)
-            {
-                Variable_Window->RestoreWindowPosition();
-                pDialog[WINDOW_VARIABLE]->ShowWindow(SW_SHOW);
-            }
+            Variable_Window->ShowFromMenu();
             ((CDialogCM5_BacNet*)m_pViews[DLG_BACNET_VIEW])->m_bac_main_tab.SetCurSel(WINDOW_VARIABLE);
             Variable_Window->m_variable_list.SetFocus();  
 
@@ -16221,6 +16213,7 @@ void CMainFrame::OnLoadConfigFile()
         (product_register_value[7] == PM_PM5E_ARM) ||
         (product_register_value[7] == PM_TSTAT7) ||
         (product_register_value[7] == PM_TSTAT5i) ||
+        (product_register_value[7] == PM_TSTAT5D) ||
         (product_register_value[7] == PM_TSTAT5G) ||
         (product_register_value[7] == PM_TSTAT8) ||
         (product_register_value[7] == PM_TSTAT9) ||

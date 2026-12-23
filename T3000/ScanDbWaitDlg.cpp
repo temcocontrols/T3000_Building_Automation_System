@@ -36,6 +36,7 @@ BEGIN_MESSAGE_MAP(CScanDbWaitDlg, CDialog)
     ON_BN_CLICKED(IDOK, &CScanDbWaitDlg::OnBnClickedOk)
     ON_BN_CLICKED(IDCANCEL, &CScanDbWaitDlg::OnBnClickedCancel)
     ON_BN_CLICKED(IDC_EXITBUTTON, &CScanDbWaitDlg::OnBnClickedExitbutton)
+    ON_BN_CLICKED(IDC_CHECK_IGNORE_SERIAL_PORT, &CScanDbWaitDlg::OnBnClickedCheckIgnoreSerialPort)
     ON_WM_TIMER()
 
     ON_WM_SIZE()
@@ -63,6 +64,16 @@ void CScanDbWaitDlg::OnBnClickedCancel()
 }
 
 extern HANDLE * hScanComData ; //用于串口多线程同时扫描 - Used for multi-threaded serial port scanning
+
+void CScanDbWaitDlg::OnBnClickedCheckIgnoreSerialPort()
+{
+    BOOL bIgnore = (IsDlgButtonChecked(IDC_CHECK_IGNORE_SERIAL_PORT) == BST_CHECKED);
+    CTStatScanner::SaveIgnoreSerialPortScan(bIgnore);
+    // 扫描过程中勾选：立刻停掉串口，网络扫描保持原流程
+    if (bIgnore && m_pScaner != NULL)
+        m_pScaner->AbortComScan();
+}
+
 void CScanDbWaitDlg::OnBnClickedExitbutton()
 {
     m_pScaner->m_bStopScan = TRUE;
@@ -116,6 +127,9 @@ BOOL CScanDbWaitDlg::OnInitDialog()
     SetTimer(1,100,NULL);
     SetTimer(2,200,NULL);
     Initial_List();
+    // 恢复上次勾选。已勾选时本次 ScanAll 已跳过 COM，这里只同步界面
+    CheckDlgButton(IDC_CHECK_IGNORE_SERIAL_PORT,
+        CTStatScanner::LoadIgnoreSerialPortScan() ? BST_CHECKED : BST_UNCHECKED);
     GetDlgItem(IDC_STATIC_SCAN_PIC)->GetWindowRect(Scan_rect);
     ScreenToClient(Scan_rect);
 	scan_wait_dlg = this->m_hWnd;
