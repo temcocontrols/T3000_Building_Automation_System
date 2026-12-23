@@ -5959,7 +5959,7 @@ void CDialogCM5_BacNet::Read_Setting_Info_Progress(int retry_count)
 					(g_selected_product_id == PM_ESP32_T3_SERIES))
 				{
 					enable_pvar = true;
-					unsigned char  temp[20] = { 1,1,1,1,  1,1,1,1,  1,1,1,1,   1,1,1,1  ,1,0,0,0 };
+					unsigned char  temp[20] = { 1,1,1,1,  1,1,1,1,  1,1,1,1,   1,1,1,1  ,1,1,0,0 };
 					memcpy(product_menu[PM_ESP32_T3_SERIES], temp, 20);
 				}
 				else

@@ -7485,7 +7485,7 @@ void Inial_Product_Menu_map()
         case PM_MINIPANEL_ARM:
         case PM_ESP32_T3_SERIES:
         {
-            unsigned char  temp[20] = { 1,1,1,1,  1,1,1,1,  1,1,1,1,   1,1,1,1  ,1,0,0,0 };
+            unsigned char  temp[20] = { 1,1,1,1,  1,1,1,1,  1,1,1,1,   1,1,1,1  ,1,1,0,0 };
             memcpy(product_menu[i], temp, 20);
         }
             break;
@@ -18997,6 +18997,38 @@ BOOL IsRectOnAnyMonitor(const RECT& rc)
 	POINT pt = { rc.left + dx / 2, rc.top + dy / 2 };
 	hMon = ::MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
 	return hMon != NULL;
+}
+
+BOOL IsWindowAttachMaximized(HWND hwnd)
+{
+	if (!::IsWindow(hwnd))
+		return FALSE;
+	if (::IsZoomed(hwnd))
+		return TRUE;
+
+	WINDOWPLACEMENT wp;
+	wp.length = sizeof(WINDOWPLACEMENT);
+	if (::GetWindowPlacement(hwnd, &wp) && wp.showCmd == SW_SHOWMAXIMIZED)
+		return TRUE;
+
+	if (!::IsWindow(BacNet_hwd))
+		return FALSE;
+
+	RECT bac;
+	RECT now;
+	::GetWindowRect(BacNet_hwd, &bac);
+	::GetWindowRect(hwnd, &now);
+	const int bacW = bac.right - bac.left;
+	const int bacH = (bac.bottom - bac.top) - DELTA_HEIGHT;
+	const int nowW = now.right - now.left;
+	const int nowH = now.bottom - now.top;
+	if (bacW < 100 || bacH < 80 || nowW < 100 || nowH < 80)
+		return FALSE;
+
+	return abs(now.left - bac.left) <= 12
+		&& abs(now.top - bac.top) <= 12
+		&& abs(nowW - bacW) <= 30
+		&& abs(nowH - bacH) <= 30;
 }
 
 

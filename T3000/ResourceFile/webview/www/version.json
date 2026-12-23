@@ -1,7 +1,7 @@
 {
-  "version": "26.1203.01",
-  "gitSha": "9895a119d09f0a01c3293446f211df94f5a1117b",
-  "buildTime": "2026-12-03T02:37:47.469Z",
+  "version": "26.1217.01",
+  "gitSha": "3d2e73f9c769a4ff1b5ff75a94df65d46788aacb",
+  "buildTime": "2026-12-17T08:07:48.200Z",
   "kinds": [
     "ui",
     "api",

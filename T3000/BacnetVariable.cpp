@@ -1175,7 +1175,6 @@ void CBacnetVariable::OnNMClickListVariable(NMHDR *pNMHDR, LRESULT *pResult)
 
 void CBacnetVariable::OnTimer(UINT_PTR nIDEvent)
 {
-	 
 	switch(nIDEvent)
 	{
 	case 1:
@@ -1595,6 +1594,36 @@ void CBacnetVariable::Reset_Variable_Rect()
 	return;
 }
 
+void CBacnetVariable::ShowFromMenu()
+{
+	if (!::IsWindow(m_hWnd))
+		return;
+
+	const bool was_iconic = IsIconic() ? true : false;
+	const bool was_hidden = !IsWindowVisible();
+	if (was_iconic)
+		ShowWindow(SW_RESTORE);
+	if (was_hidden)
+	{
+		ShowWindow(SW_SHOW);
+		RestoreWindowPosition();
+	}
+	else
+	{
+		ShowWindow(SW_SHOW);
+	}
+
+	CRect rc;
+	GetWindowRect(&rc);
+	if (was_iconic || rc.Width() < 100 || rc.Height() < 100)
+	{
+		window_max = true;
+		Reset_Variable_Rect();
+	}
+
+	::SetWindowPos(m_hWnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+}
+
 
 void CBacnetVariable::OnSize(UINT nType, int cx, int cy)
 {
@@ -1641,7 +1670,13 @@ void CBacnetVariable::SaveWindowPosition()
 	wp.length = sizeof(WINDOWPLACEMENT);
 	GetWindowPlacement(&wp);
 	const RECT& rc = wp.rcNormalPosition;
-	const BOOL is_max = (wp.showCmd == SW_SHOWMAXIMIZED) || window_max;
+	// 不用粘住的 window_max，避免普通尺寸被记成最大化
+	CMainFrame* pSaveFrame = (CMainFrame*)AfxGetApp()->m_pMainWnd;
+	BOOL is_max = IsWindowAttachMaximized(m_hWnd);
+	if (!is_max && window_max && pSaveFrame && pSaveFrame->m_bRestoreMaximized)
+		is_max = TRUE;
+	else if (!is_max)
+		window_max = false;
 	const int w = rc.right - rc.left;
 	const int h = rc.bottom - rc.top;
 

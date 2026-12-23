@@ -42,6 +42,7 @@ public:
 	afx_msg void OnClose();
 	virtual void OnCancel();
 	void Reset_Variable_Rect();
+	void ShowFromMenu();
 	afx_msg BOOL OnHelpInfo(HELPINFO* pHelpInfo);
 	afx_msg void OnSize(UINT nType, int cx, int cy);
 	afx_msg void OnSysCommand(UINT nID, LPARAM lParam);

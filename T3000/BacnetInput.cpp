@@ -2017,13 +2017,42 @@ void CBacnetInput::Reset_Input_Rect()
 	return;
 }
 
+void CBacnetInput::ShowFromMenu()
+{
+	if (!::IsWindow(m_hWnd))
+		return;
+
+	// 先按 INI 恢复。最小化或恢复后仍小于 100x100 才强制最大化依附，
+	// 不能在恢复之前用当前矩形判断，否则会把用户保存的普通尺寸覆盖成最大化。
+	const bool was_iconic = IsIconic() ? true : false;
+	const bool was_hidden = !IsWindowVisible();
+	if (was_iconic)
+		ShowWindow(SW_RESTORE);
+	if (was_hidden)
+	{
+		ShowWindow(SW_SHOW);
+		RestoreWindowPosition();
+	}
+	else
+	{
+		ShowWindow(SW_SHOW);
+	}
+
+	CRect rc;
+	GetWindowRect(&rc);
+	if (was_iconic || rc.Width() < 100 || rc.Height() < 100)
+	{
+		window_max = true;
+		Reset_Input_Rect();
+	}
+
+	::SetWindowPos(m_hWnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+}
+
 static int move_direction = 1;
 static long ticktime = 0;
 void CBacnetInput::OnTimer(UINT_PTR nIDEvent)
 {
-	 
-
-
 	switch(nIDEvent)
 	{
 		if (hwait_write_thread != NULL) //     在写入prog的时候，不要刷新value数据  
@@ -2695,7 +2724,14 @@ void CBacnetInput::SaveWindowPosition()
 	wp.length = sizeof(WINDOWPLACEMENT);
 	GetWindowPlacement(&wp);
 	const RECT& rc = wp.rcNormalPosition;
-	const BOOL is_max = (wp.showCmd == SW_SHOWMAXIMIZED) || window_max;
+	// 不用粘住的 window_max：用户把窗口拉成普通大小后，showCmd 已是 NORMAL，
+	// 若仍把 window_max 写入 INI，下次启动会全部最大化。
+	CMainFrame* pSaveFrame = (CMainFrame*)AfxGetApp()->m_pMainWnd;
+	BOOL is_max = IsWindowAttachMaximized(m_hWnd);
+	if (!is_max && window_max && pSaveFrame && pSaveFrame->m_bRestoreMaximized)
+		is_max = TRUE;
+	else if (!is_max)
+		window_max = false;
 	const int w = rc.right - rc.left;
 	const int h = rc.bottom - rc.top;
 

@@ -449,6 +449,10 @@ bool ZipSingleItem(CString strUserDesZipFile, CString strsingleFilepath);
 #endif
 // Returns TRUE if rc intersects any connected monitor (supports negative coords).
 BOOL IsRectOnAnyMonitor(const RECT& rc);
+
+// TRUE when the window is zoomed or still filling BacNet_hwd (attached max).
+// Does not use the sticky window_max flag.
+BOOL IsWindowAttachMaximized(HWND hwnd);
 # ifdef read_prop_multi_function
 void SyncReadState_Init(void);
 void SyncReadState_Cleanup(void);
