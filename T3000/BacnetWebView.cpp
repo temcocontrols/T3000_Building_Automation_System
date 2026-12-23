@@ -85,7 +85,10 @@ enum WEBVIEW_MESSAGE_TYPE
 	REPORT_CONTEXT = 19,
 	REPORT_LOGS = 20,
 	REPORT_CAPTURE = 21,
-	REPORT_CLIPBOARD = 22
+	REPORT_CLIPBOARD = 22,
+
+	// Brand/settings for the web UI, read once at boot (see the APP_CONFIG case).
+	APP_CONFIG = 23
 };
 
 #define READ_INPUT_VARIABLE  0
@@ -1319,6 +1322,44 @@ static CString ReportFileAsDataUrl(const CString& filePath)
 	return dataUrl;
 }
 
+/* The application icon as a `data:` URL. It is the icon resource built into this exe
+   (IDR_MAINFRAME), so a build made from a customer's AppConfig.props carries that build's icon
+   without any extra file. Empty when the resource cannot be read. */
+static CString ReportAppIconDataUrl()
+{
+	HICON hIcon = (HICON)::LoadImage(::GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON,
+		::GetSystemMetrics(SM_CXICON), ::GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+	if (hIcon == NULL)
+	{
+		return CString();
+	}
+
+	Gdiplus::Bitmap* pBmp = Gdiplus::Bitmap::FromHICON(hIcon);
+	::DestroyIcon(hIcon);
+	if (pBmp == NULL || pBmp->GetLastStatus() != Gdiplus::Ok)
+	{
+		delete pBmp;
+		return CString();
+	}
+
+	CString iconDataUrl;
+	CLSID pngClsid;
+	if (ReportEncoderClsid(L"image/png", pngClsid))
+	{
+		TCHAR tmpDir[MAX_PATH] = { 0 };
+		::GetTempPath(MAX_PATH, tmpDir);
+		CString tmpPath(tmpDir);
+		tmpPath += _T("t3000_app_icon.png");
+		if (pBmp->Save((LPCWSTR)tmpPath, &pngClsid, NULL) == Gdiplus::Ok)
+		{
+			iconDataUrl = ReportFileAsDataUrl(tmpPath);
+			::DeleteFile(tmpPath);
+		}
+	}
+	delete pBmp;
+	return iconDataUrl;
+}
+
 static bool ReportCopyPngToClipboard(const CString& pngPath)
 {
 	if (pngPath.IsEmpty()) { return false; }
@@ -1361,6 +1402,7 @@ static bool ReportCopyPngToClipboard(const CString& pngPath)
 	if (!ok) { ::GlobalFree(hMem); }
 	return ok;
 }
+
 void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 {
 	// 使用 std::lock_guard 来锁定互斥锁
@@ -4625,6 +4667,46 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 		tempjson["action"] = "REPORT_CLIPBOARD_RES";
 		CString png(json.get("path", "").asString().c_str());
 		tempjson["ok"] = ReportCopyPngToClipboard(png);
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	/* Brand/settings for the web UI, taken from AppConfig.props: those properties are compiled into
+	   this exe as MY_* macros, so a customer's rebuild carries their values - no extra config file
+	   to read. Whatever the props do not provide is left out of the answer and the web UI keeps
+	   its own default. Read-only, takes no payload. */
+	/* Same keys and same sequence as AppConfig.props. Each value is the MY_* macro the build stamps
+	   into this exe; a property the C++ compiler has no macro for yet stays empty - the web UI then
+	   keeps its own default. */
+	case WEBVIEW_MESSAGE_TYPE::APP_CONFIG:
+	{
+		tempjson["action"] = "APP_CONFIG_RES";
+		tempjson["AppOutputName"] = std::string(CT2A(CString(_T("") MY_NAME)));
+		tempjson["AppUpdateDownloadLink"] = "";
+		tempjson["AppOutputString"] = std::string(CT2A(CString(_T("") MY_NAME)));
+		tempjson["AppExeOutputName"] = std::string(CT2A(CString(_T("") MY_EXE_NAME)));
+		tempjson["AppExeOutputRaw"] = std::string(CT2A(CString(_T("") MY_EXE_NAME)));
+		tempjson["AppControlOutputName"] = "";
+		tempjson["AppControlDllNameString"] = std::string(CT2A(CString(_T("") MY_CONTROL_DLL_NAME)));
+		tempjson["AppLogNameString"] = std::string(CT2A(CString(_T("") MY_LOG_NAME)));
+		tempjson["AppLogDetailRaw"] = "";
+		tempjson["AppTitleRaw"] = std::string(CT2A(CString(_T("") MY_APP_TITLE)));
+		tempjson["AppTitleString"] = std::string(CT2A(CString(_T("") MY_APP_TITLE)));
+		tempjson["AppConfigName"] = std::string(CT2A(CString(_T("") MY_CONFIG)));
+		tempjson["AppConfigNameString"] = std::string(CT2A(CString(_T("") MY_CONFIG)));
+		tempjson["AppLegalCopyright"] = "";
+		tempjson["AppUpdateRaw"] = std::string(CT2A(CString(_T("") MY_UPDATE)));
+		tempjson["AppUpdateString"] = std::string(CT2A(CString(_T("") MY_UPDATE)));
+		tempjson["AppScanRaw"] = "";
+		tempjson["AppHelpRaw"] = "";
+		tempjson["AppImportLowerRaw"] = "";
+		tempjson["AppImportUpperRaw"] = "";
+		tempjson["AppBacnetRaw"] = "";
+		/* Not AppConfig.props: read from the running exe. */
+		tempjson["Version"] = std::string(CT2A(ReportExeVersion()));
+		tempjson["Locale"] = (int)::GetUserDefaultUILanguage();
+		/* TEMP: disabled to isolate the action-23 crash (GDI+ icon helper on the FFI worker thread).
+		tempjson["IconDataUrl"] = std::string(CT2A(ReportAppIconDataUrl())); */
 		outmsg = CString(Json::writeString(builder, tempjson).c_str());
 	}
 	break;
