@@ -3440,6 +3440,8 @@
 #define ID_TOOLS_WEBVIEW34090           34090
 #define ID_RENUMBER                     34091
 #define ID_CONTROL_PVAR                 34092
+#define ID_HELP_AND_LEARN               34093
+#define ID_HELP_REPORT_ISSUE            34094
 #define ID_HELP_USING_UPDATE            34904
 #define ID_DATABASE_BACNETTOOL          34905
 #define IDD_DIALOG_BACNET_PROGRAM       34906

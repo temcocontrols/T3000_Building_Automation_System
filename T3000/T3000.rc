@@ -11741,6 +11741,8 @@ BEGIN
     POPUP "&Help"
     BEGIN
         MENUITEM "Contents",                    ID_HELP
+        MENUITEM "User Guide",                  ID_HELP_AND_LEARN
+        MENUITEM "&Report an Issue...",         ID_HELP_REPORT_ISSUE
         MENUITEM "Version History",             ID_VERSIONHISTORY
         MENUITEM "&About Software...",          ID_APP_ABOUT
         MENUITEM "Check For Updates",           ID_HELP_USING_UPDATE
