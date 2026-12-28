@@ -6989,6 +6989,39 @@ static CString GetWindowsVersionText()
     return text;
 }
 
+/* One URL component, percent-encoded: RFC 3986's unreserved characters pass through and every other byte of
+   the UTF-8 spelling becomes %XX. AppOutputName is a bare word today, so this is insurance for the build that
+   renames itself "T3000 Builder" - a space or an '&' left raw would cut the address short. */
+static CString UrlEncodePart(const CString& value)
+{
+    CString encoded;
+    const int bytes = ::WideCharToMultiByte(CP_UTF8, 0, value, value.GetLength(), NULL, 0, NULL, NULL);
+    if (bytes <= 0)
+    {
+        return encoded;
+    }
+    CStringA utf8;
+    ::WideCharToMultiByte(CP_UTF8, 0, value, value.GetLength(), utf8.GetBuffer(bytes), bytes, NULL, NULL);
+    utf8.ReleaseBuffer(bytes);
+
+    for (int i = 0; i < bytes; ++i)
+    {
+        const unsigned char ch = (unsigned char)utf8[i];
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+            || ch == '-' || ch == '.' || ch == '_' || ch == '~')
+        {
+            encoded += (TCHAR)ch;
+        }
+        else
+        {
+            CString escape;
+            escape.Format(_T("%%%02X"), (unsigned)ch);
+            encoded += escape;
+        }
+    }
+    return encoded;
+}
+
 void CMainFrame::OnHelpAndLearn()
 {
     /* User Guide is the published documentation site, opened inside the WebView2 host so it
@@ -6996,6 +7029,17 @@ void CMainFrame::OnHelpAndLearn()
        (GitHub, the forum) are handed to the default browser by the host's NewWindowRequested
        handler. */
     CString webviewUrl(c_szHelpAndLearnUrl);
+
+    /* The site names itself after the application that opened it: MY_NAME is AppConfig.props'
+       AppOutputName, the same string on the window title and in the page's AppOutputName setting.
+       A site opened without the parameter falls back to its own default name. */
+    CString brand(_T("") MY_NAME);
+    brand.Trim();
+    if (!brand.IsEmpty())
+    {
+        webviewUrl += _T("?brand=") + UrlEncodePart(brand);
+    }
+
     CString webviewTitle(_T("User Guide"));
 
     auto webviewwindow = new BacnetWebViewAppWindow(IDM_CREATION_MODE_WINDOWED, wstring(webviewUrl), wstring(webviewTitle));
