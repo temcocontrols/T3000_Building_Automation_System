@@ -2680,7 +2680,13 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["command"] = to_string(npanel_id) + "GRP" + to_string(grp_idx + 1);
 							tempjson["data"]["device_data"][point_idx]["description"] = (char*)g_screen_data[npanel_id].at(grp_idx).description;
 							tempjson["data"]["device_data"][point_idx]["label"] = (char*)g_screen_data[npanel_id].at(grp_idx).label;
-							tempjson["data"]["device_data"][point_idx]["count"] = g_screen_data[npanel_id].at(grp_idx).webview_element_count;
+							tempjson["data"]["device_data"][point_idx]["picture_file"] = (char*)g_screen_data[npanel_id].at(grp_idx).picture_file;
+							// The desktop screen grid (BacnetScreen.cpp, Fresh_Screen_List) shows the webview
+							// element count only on a json-flash device, the old count otherwise.
+							tempjson["data"]["device_data"][point_idx]["count"] =
+								(g_Device_Basic_Setting[npanel_id].reg.webview_json_flash == 2)
+								? g_screen_data[npanel_id].at(grp_idx).webview_element_count
+								: g_screen_data[npanel_id].at(grp_idx).old_type_element_count;
 							point_idx++;
 						}
 
@@ -3468,6 +3474,81 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 					(entry_index < (int)g_controller_data[temp_panel_id].size()))
 				{
 					memcpy(&g_controller_data[temp_panel_id].at(entry_index), &rec, sizeof(Str_controller_point));
+				}
+			}
+			else
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			break;
+		}
+		case BAC_GRP:  // Graphics / Screens
+		{
+			if ((entry_index >= 0) && entry_index + 1 > BAC_SCREEN_COUNT)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_SCREEN_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			// Same shape as the PID branch: start from the record cached for this panel (Action 17
+			// fills it), or read the one screen from the device when the panel was never read.
+			Control_group_point rec;
+			if ((temp_panel_id < (int)g_screen_data.size()) &&
+				(entry_index < (int)g_screen_data[temp_panel_id].size()))
+			{
+				rec = g_screen_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READSCREEN_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Control_group_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				memcpy(&rec, &s_screen_data[entry_index], sizeof(Control_group_point));
+			}
+
+			if (json.isMember("description"))
+			{
+				memset(rec.description, 0, sizeof(rec.description));
+				strncpy((char*)rec.description, json["description"].asCString(), STR_SCREEN_DESCRIPTION_LENGTH - 1);
+			}
+			if (json.isMember("label"))
+			{
+				memset(rec.label, 0, sizeof(rec.label));
+				strncpy((char*)rec.label, json["label"].asCString(), STR_SCREEN_LABLE_LENGTH - 1);
+			}
+			if (json.isMember("count"))
+				rec.webview_element_count = (uint8_t)json["count"].asInt();
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+			unsigned int temp_objectinstance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=GRP, Index=%d"), temp_objectinstance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			int ret_results = WritePrivateData_Blocking(temp_objectinstance, WRITESCREEN_T3000, entry_index, entry_index, 4, (char*)&rec);
+			if (ret_results > 0)
+			{
+				if ((temp_panel_id < (int)g_screen_data.size()) &&
+					(entry_index < (int)g_screen_data[temp_panel_id].size()))
+				{
+					memcpy(&g_screen_data[temp_panel_id].at(entry_index), &rec, sizeof(Control_group_point));
 				}
 			}
 			else
