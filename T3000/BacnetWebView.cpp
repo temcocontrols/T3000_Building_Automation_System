@@ -88,7 +88,12 @@ enum WEBVIEW_MESSAGE_TYPE
 	REPORT_CLIPBOARD = 22,
 
 	// Brand/settings for the web UI, read once at boot (see the APP_CONFIG case).
-	APP_CONFIG = 23
+	APP_CONFIG = 23,
+
+	// Control Basic source for the Programs drawer: the native editor's disassembler and compiler
+	// (BacNetProgram_transplant.cpp), reached from the web so the page never knows the byte code.
+	PROGRAM_READ = 24,
+	PROGRAM_WRITE = 25
 };
 
 #define READ_INPUT_VARIABLE  0
@@ -1403,6 +1408,19 @@ static bool ReportCopyPngToClipboard(const CString& pngPath)
 	return ok;
 }
 
+/* The Control Basic compiler and disassembler (BacNetProgram_transplant.cpp) with the buffers the
+   native editor (BacnetProgramEdit.cpp) shares with them. The same externs that file makes. */
+extern char mycode[2000];
+extern char my_display[10240];
+extern int my_lengthcode;
+extern char editbuf[25000];
+extern char mesbuf[1024];
+extern int error;
+extern int renumvar;
+extern bool program_re_line_number;
+extern int Encode_Program();
+extern char* desassembler_program();
+
 void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 {
 	// 使用 std::lock_guard 来锁定互斥锁
@@ -2576,6 +2594,8 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["label"] = (char*)g_Program_data[npanel_id].at(prg_idx).label;
 							tempjson["data"]["device_data"][point_idx]["auto_manual"] = g_Program_data[npanel_id].at(prg_idx).auto_manual;
 							tempjson["data"]["device_data"][point_idx]["status"] = g_Program_data[npanel_id].at(prg_idx).on_off;
+							tempjson["data"]["device_data"][point_idx]["size"] = g_Program_data[npanel_id].at(prg_idx).bytes;
+							tempjson["data"]["device_data"][point_idx]["execution_time"] = g_Program_data[npanel_id].at(prg_idx).com_prg;
 							tempjson["data"]["device_data"][point_idx]["unused"] = g_Program_data[npanel_id].at(prg_idx).unused;
 							point_idx++;
 						}
@@ -4707,6 +4727,220 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 		tempjson["Locale"] = (int)::GetUserDefaultUILanguage();
 		/* TEMP: disabled to isolate the action-23 crash (GDI+ icon helper on the FFI worker thread).
 		tempjson["IconDataUrl"] = std::string(CT2A(ReportAppIconDataUrl())); */
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	/* Control Basic source for the Programs drawer.
+	   The read is the one the native editor makes: five 400-byte blocks (GetProgramData_Blocking) and
+	   the same disassembler (desassembler_program), so the text the web shows is the text the desktop
+	   window would show. The device asked is the one the page names; when that differs from the app's
+	   own selection (what the desktop editor reads) both are tried. */
+	case WEBVIEW_MESSAGE_TYPE::PROGRAM_READ:
+	{
+		tempjson["action"] = "PROGRAM_READ_RES";
+		const int entry_index = json.get("entryIndex", Json::nullValue).asInt();
+		if (entry_index < 0 || entry_index >= BAC_PROGRAM_ITEM_COUNT)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("Program index is out of range."));
+			break;
+		}
+		/* Which device to ask: the one the page names (as Action 17 is given it) and, when that differs,
+		   the app's own selection - the desktop editor reads the latter, so it is always tried as well. */
+		const int object_instance = json.get("objectinstance", json.get("objectInstance", 0)).asInt();
+		uint32_t devices[2];
+		int device_count = 0;
+		if (object_instance > 0)
+		{
+			devices[device_count++] = (uint32_t)object_instance;
+		}
+		if (g_bac_instance > 0 && (device_count == 0 || devices[0] != (uint32_t)g_bac_instance))
+		{
+			devices[device_count++] = (uint32_t)g_bac_instance;
+		}
+
+		program_list_line = entry_index;   // desassembler_program() reads the current program
+		char* text = NULL;
+		std::string failure;
+		int code_length = 0;
+		for (int attempt = 0; attempt < device_count && text == NULL; ++attempt)
+		{
+			/* Nothing stale from an earlier read may look like this device's program. */
+			memset(mycode, 0, 2000);
+			memset(program_code[entry_index], 0, 2000);
+			program_code_length[entry_index] = 0;
+
+			bool read_ok = true;
+			for (int x = 0; x < 5; ++x)
+			{
+				if (GetProgramData_Blocking(devices[attempt], (uint8_t)entry_index, (uint8_t)entry_index, (uint8_t)x) <= 0)
+				{
+					read_ok = false;
+					break;
+				}
+				Sleep(SEND_COMMAND_DELAY_TIME);
+			}
+			if (!read_ok)
+			{
+				failure = "reading from the device timed out";
+				continue;
+			}
+
+			code_length = program_code_length[entry_index];
+			char* decoded = NULL;
+			try
+			{
+				decoded = desassembler_program();
+			}
+			catch (const std::exception& ex)
+			{
+				failure = ex.what();
+				decoded = NULL;
+			}
+			catch (...)
+			{
+				failure = "unknown error";
+				decoded = NULL;
+			}
+			/* The disassembler returns its write pointer, which has walked to the end of the text; the text
+			   itself is in my_display - the desktop editor reads that buffer, not the returned pointer. */
+			if (decoded != NULL)
+			{
+				text = my_display;
+			}
+			/* An empty answer for a zero-length program is valid - the desktop editor shows an empty window
+			   for it. An empty answer for a program the device says has code is not: the other device is
+			   tried before it is called a failure. */
+			if (decoded != NULL && text[0] == '\0' && code_length > 0)
+			{
+				failure = "the device reported code that could not be decoded";
+				text = NULL;
+			}
+			if (text == NULL && failure.empty())
+			{
+				failure = "the disassembler produced nothing";
+			}
+		}
+
+		if (text == NULL)
+		{
+			CString message;
+			message.Format(_T("Decode error: the program code could not be read (length %d%s%s)."),
+				code_length,
+				failure.empty() ? _T("") : _T(" - "),
+				failure.empty() ? _T("") : CString(failure.c_str()));
+			WrapErrorMessage(builder, tempjson, outmsg, message);
+			break;
+		}
+
+		/* The size is read the way Send computes it: the code length less its 9-byte header. */
+		bac_program_size = (code_length >= 9) ? (code_length - 9) : code_length;
+		bac_free_memory = 2000 - bac_program_size;
+
+		tempjson["ok"] = true;
+		tempjson["index"] = entry_index;
+		tempjson["code"] = std::string(text);
+		tempjson["size"] = bac_program_size;
+		tempjson["free"] = bac_free_memory;
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	/* Control Basic source back to the device: the compiler (Encode_Program) and the block write the
+	   native editor uses on Send. Text that does not compile is refused here exactly as the desktop
+	   refuses it, and the compiler's own words travel back in "error". */
+	case WEBVIEW_MESSAGE_TYPE::PROGRAM_WRITE:
+	{
+		tempjson["action"] = "PROGRAM_WRITE_RES";
+		const int entry_index = json.get("entryIndex", Json::nullValue).asInt();
+		const std::string code_text = json.get("code", "").asString();
+		if (entry_index < 0 || entry_index >= BAC_PROGRAM_ITEM_COUNT)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("Program index is out of range."));
+			break;
+		}
+		if (code_text.empty())
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("There is no program text to send."));
+			break;
+		}
+		/* The same target the read used: the page's device, the app's selection as the fallback. */
+		const int object_instance = json.get("objectinstance", json.get("objectInstance", 0)).asInt();
+		const uint32_t device_id = object_instance > 0 ? (uint32_t)object_instance : (uint32_t)g_bac_instance;
+
+		program_list_line = entry_index;
+		renumvar = program_re_line_number;      // the editor's "renumber program lines" setting
+		memset(editbuf, 0, sizeof(editbuf));
+		{
+			/* The text arrives with the browser's line ends; the compiler reads the CRLF form the
+			   RichEdit hands it, and it reads it in capitals. */
+			size_t at = 0;
+			for (size_t i = 0; i < code_text.size() && at + 2 < sizeof(editbuf); ++i)
+			{
+				const char ch = code_text[i];
+				if (ch == '\r')
+				{
+					continue;
+				}
+				if (ch == '\n')
+				{
+					editbuf[at++] = '\r';
+					editbuf[at++] = '\n';
+					continue;
+				}
+				editbuf[at++] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 'a' + 'A') : ch;
+			}
+			editbuf[at] = '\0';
+		}
+
+		Encode_Program();
+		if (error != -1)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, CString(mesbuf));
+			break;
+		}
+		if (my_lengthcode > 1990)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("Encode Program Code Length is too large"));
+			break;
+		}
+
+		memset(program_code[entry_index], 0, 2000);
+		memcpy_s(program_code[entry_index], 2000, mycode, my_lengthcode);
+		program_code_length[entry_index] = program_code[entry_index][1] * 256 + (unsigned char)program_code[entry_index][0];
+		if ((my_lengthcode > program_code_length[entry_index]) && my_lengthcode < 2000)
+		{
+			program_code_length[entry_index] = my_lengthcode;
+		}
+		bac_program_size = (program_code_length[entry_index] >= 9) ? (program_code_length[entry_index] - 9) : program_code_length[entry_index];
+		bac_free_memory = 2000 - bac_program_size;
+
+		const int npart = (my_lengthcode / 401) + 1;
+		bool write_ok = true;
+		for (int part = 0; part < npart; ++part)
+		{
+			if (WriteProgramData_Blocking(device_id, WRITEPROGRAMCODE_T3000, (uint8_t)entry_index, (uint8_t)entry_index, (uint8_t)part) < 0)
+			{
+				write_ok = false;
+				break;
+			}
+		}
+		if (!write_ok)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("Write Program Code Timeout!"));
+			break;
+		}
+
+		if ((size_t)entry_index < m_Program_data.size())
+		{
+			m_Program_data.at(entry_index).bytes = (uint16_t)bac_program_size;
+		}
+
+		tempjson["ok"] = true;
+		tempjson["index"] = entry_index;
+		tempjson["size"] = bac_program_size;
+		tempjson["free"] = bac_free_memory;
+		tempjson["message"] = "Resource Compile succeeded.";
 		outmsg = CString(Json::writeString(builder, tempjson).c_str());
 	}
 	break;
