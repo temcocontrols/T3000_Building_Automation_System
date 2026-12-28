@@ -2775,8 +2775,10 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["setpoint_panel"] = g_controller_data[npanel_id].at(pid_idx).setpoint.panel;
 							tempjson["data"]["device_data"][point_idx]["setpoint_type"] = g_controller_data[npanel_id].at(pid_idx).setpoint.point_type;
 							tempjson["data"]["device_data"][point_idx]["setpoint_number"] = g_controller_data[npanel_id].at(pid_idx).setpoint.number;
+							tempjson["data"]["device_data"][point_idx]["setpoint_value"] = g_controller_data[npanel_id].at(pid_idx).setpoint_value;
 							tempjson["data"]["device_data"][point_idx]["time_type"] = g_controller_data[npanel_id].at(pid_idx).repeats_per_min;
 							tempjson["data"]["device_data"][point_idx]["action"] = g_controller_data[npanel_id].at(pid_idx).action;
+							tempjson["data"]["device_data"][point_idx]["action_field"] = g_controller_data[npanel_id].at(pid_idx).action;
 							tempjson["data"]["device_data"][point_idx]["proportional"] = g_controller_data[npanel_id].at(pid_idx).proportional;
 							tempjson["data"]["device_data"][point_idx]["integral"] = g_controller_data[npanel_id].at(pid_idx).reset;
 							tempjson["data"]["device_data"][point_idx]["differential"] = g_controller_data[npanel_id].at(pid_idx).rate;
@@ -3189,6 +3191,7 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 	}
 	case WEBVIEW_MESSAGE_TYPE::UPDATE_WEBVIEW_LIST:
 	{
+		outmsg.Empty();  // WrapErrorMessage writes the refusal here; it must survive to the end
 		int temp_panel_id = json.get("panelId", Json::nullValue).asInt();
 		int temp_serial_number = json.get("serialNumber", Json::nullValue).asInt();
 		int entry_type = json.get("entryType", Json::nullValue).asInt();
@@ -3382,6 +3385,98 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 			break;
 
 		}
+		case BAC_PID:  // PID Controllers / Loops
+		{
+			if ((entry_index >= 0) && entry_index + 1 > BAC_PID_COUNT)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_PID_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			// Start from the record already cached for this panel (the one Action 17 fills) so an
+			// update only has to carry the fields the user changed. If this panel was never read,
+			// fetch the record from the device instead of writing a half-cleared loop.
+			Str_controller_point rec;
+			if ((temp_panel_id < (int)g_controller_data.size()) &&
+				(entry_index < (int)g_controller_data[temp_panel_id].size()))
+			{
+				rec = g_controller_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READCONTROLLER_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Str_controller_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				memcpy(&rec, &s_controller_data[entry_index], sizeof(Str_controller_point));
+			}
+
+			if (json.isMember("auto_manual"))    rec.auto_manual = (uint8_t)json["auto_manual"].asInt();
+			if (json.isMember("output_value"))   rec.value = json["output_value"].asInt();
+			if (json.isMember("input_value"))    rec.input_value = json["input_value"].asInt();
+			if (json.isMember("units"))          rec.units = (uint8_t)json["units"].asInt();
+			// NOT "action": that key is the webview action id (16) of this very request. The
+			// controller's direct/reverse flag travels as "action_field".
+			if (json.isMember("action_field"))   rec.action = (uint8_t)json["action_field"].asInt();
+			if (json.isMember("proportional"))   rec.proportional = (uint8_t)json["proportional"].asInt();
+			if (json.isMember("integral"))       rec.reset = (uint8_t)json["integral"].asInt();
+			if (json.isMember("differential"))   rec.rate = (uint8_t)json["differential"].asInt();
+			if (json.isMember("bias"))           rec.bias = (uint8_t)json["bias"].asInt();
+			if (json.isMember("time_type"))      rec.repeats_per_min = (uint8_t)json["time_type"].asInt();
+			if (json.isMember("setpoint_value")) rec.setpoint_value = json["setpoint_value"].asInt();
+
+			if (json.isMember("input_panel"))    rec.input.panel = (uint8_t)json["input_panel"].asInt();
+			if (json.isMember("input_type"))     rec.input.point_type = (uint8_t)json["input_type"].asInt();
+			if (json.isMember("input_number"))   rec.input.number = (uint8_t)json["input_number"].asInt();
+
+			if (json.isMember("setpoint_panel"))  rec.setpoint.panel = (uint8_t)json["setpoint_panel"].asInt();
+			if (json.isMember("setpoint_type"))   rec.setpoint.point_type = (uint8_t)json["setpoint_type"].asInt();
+			if (json.isMember("setpoint_number")) rec.setpoint.number = (uint8_t)json["setpoint_number"].asInt();
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+
+			unsigned int temp_objectinstance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+
+			// WritePrivateData copies the WRITEPID_T3000 payload out of m_controller_data, so the
+			// edited record has to be placed there before the write.
+			if ((int)m_controller_data.size() <= entry_index)
+				m_controller_data.resize(entry_index + 1);
+			m_controller_data.at(entry_index) = rec;
+
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=PID, Index=%d"), temp_objectinstance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			int ret_results = WritePrivateData_Blocking(temp_objectinstance, WRITEPID_T3000, entry_index, entry_index, 4, (char*)&rec);
+			if (ret_results > 0)
+			{
+				if ((temp_panel_id < (int)g_controller_data.size()) &&
+					(entry_index < (int)g_controller_data[temp_panel_id].size()))
+				{
+					memcpy(&g_controller_data[temp_panel_id].at(entry_index), &rec, sizeof(Str_controller_point));
+				}
+			}
+			else
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			break;
+		}
 		case WRITE_MISC:
 		{
 			if (entry_index != 0)
@@ -3497,14 +3592,25 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 		}
 			break;
 		default:
+		{
+			CString unsupported;
+			unsupported.Format(_T("Unsupported entry type %d."), entry_type);
+			WrapErrorMessage(builder, tempjson, outmsg, unsupported);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), unsupported, 0);
 			break;
 		}
+		}
 
-		tempjson["action"] = "UPDATE_WEBVIEW_LIST";
-		tempjson["data"]["status"] = true;
-		const std::string output = Json::writeString(builder, tempjson);
-		CString temp_cs(output.c_str());
-		outmsg = temp_cs;
+		// An error path has already filled outmsg (WrapErrorMessage) — only answer with the
+		// success envelope when nothing was refused, or every failure reads as success.
+		if (outmsg.IsEmpty())
+		{
+			tempjson["action"] = "UPDATE_WEBVIEW_LIST";
+			tempjson["data"]["status"] = true;
+			const std::string output = Json::writeString(builder, tempjson);
+			CString temp_cs(output.c_str());
+			outmsg = temp_cs;
+		}
 
 
 
