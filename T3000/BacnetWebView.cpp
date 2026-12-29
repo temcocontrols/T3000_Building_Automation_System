@@ -2881,6 +2881,51 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["state2"] = g_Weekly_data[npanel_id].at(sch_idx).override_2_value;
 							tempjson["data"]["device_data"][point_idx]["unused"] = g_Weekly_data[npanel_id].at(sch_idx).unused;
 
+							// Holiday selectors - override_1 / override_2 hold a holiday point (point_type == BAC_HOL + 1).
+							// holidayN is 1-based (0 = no holiday), holidayN_label is the text the SCHEDULE dialog shows.
+							int holiday_1 = 0;
+							int holiday_2 = 0;
+							char holiday_1_label[32] = { 0 };
+							char holiday_2_label[32] = { 0 };
+							if ((g_Weekly_data[npanel_id].at(sch_idx).override_1.point_type == BAC_HOL + 1) &&
+								(g_Weekly_data[npanel_id].at(sch_idx).override_1.number < BAC_HOLIDAY_COUNT))
+							{
+								holiday_1 = g_Weekly_data[npanel_id].at(sch_idx).override_1.number + 1;
+								WideCharToMultiByte(CP_ACP, 0, HolLable[holiday_1 - 1], -1, holiday_1_label, sizeof(holiday_1_label), NULL, NULL);
+							}
+							if ((g_Weekly_data[npanel_id].at(sch_idx).override_2.point_type == BAC_HOL + 1) &&
+								(g_Weekly_data[npanel_id].at(sch_idx).override_2.number < BAC_HOLIDAY_COUNT))
+							{
+								holiday_2 = g_Weekly_data[npanel_id].at(sch_idx).override_2.number + 1;
+								WideCharToMultiByte(CP_ACP, 0, HolLable[holiday_2 - 1], -1, holiday_2_label, sizeof(holiday_2_label), NULL, NULL);
+							}
+							tempjson["data"]["device_data"][point_idx]["holiday1"] = holiday_1;
+							tempjson["data"]["device_data"][point_idx]["holiday1_label"] = holiday_1_label;
+							tempjson["data"]["device_data"][point_idx]["holiday2"] = holiday_2;
+							tempjson["data"]["device_data"][point_idx]["holiday2_label"] = holiday_2_label;
+
+							// Weekly time table (desktop "Edit Schedule" dialog): 8 rows x 9 columns
+							// (Monday..Sunday, Holiday1, Holiday2) plus a per-cell flag
+							// (1 = ON time, 0 = OFF time, anything else = cell not used).
+							if (json.get("includeTimes", false).asBool() == true)
+							{
+								if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READTIMESCHEDULE_T3000,
+									(uint8_t)idx, (uint8_t)idx, WEEKLY_SCHEDULE_SIZE, 4) > 0)
+								{
+									GetPrivateDataSaveSPBlocking(entry_objectinstance, READ_SCHEDUAL_TIME_FLAG,
+										(uint8_t)idx, (uint8_t)idx, sizeof(Str_schedual_time_flag), 4);
+									for (int col = 0; col < 9; col++)
+									{
+										for (int row = 0; row < 8; row++)
+										{
+											tempjson["data"]["device_data"][point_idx]["time"][col][row]["hours"] = m_Schedual_Time_data.at(idx).Schedual_Day_Time[row][col].time_hours;
+											tempjson["data"]["device_data"][point_idx]["time"][col][row]["minutes"] = m_Schedual_Time_data.at(idx).Schedual_Day_Time[row][col].time_minutes;
+											tempjson["data"]["device_data"][point_idx]["time"][col][row]["flag"] = m_Schedual_time_flag.at(idx).Time_flag[row][col];
+										}
+									}
+								}
+							}
+
 							point_idx++;
 						}
 
@@ -3555,6 +3600,141 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 			{
 				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
 				break;
+			}
+			break;
+		}
+		case BAC_SCH:  // Schedules / Weekly Routines
+		{
+			if ((entry_index < 0) || (entry_index + 1 > BAC_SCHEDULE_COUNT))
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_SCHEDULE_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+
+			// Always read the record from the device first: g_Weekly_data is sized for
+			// every slot from startup and holds zeros until something fills it, so
+			// editing a field on a never-read panel would overwrite the whole schedule.
+			Str_weekly_routine_point rec;
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READWEEKLYROUTINE_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Str_weekly_routine_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				rec = s_Weekly_data[entry_index];
+			}
+
+			// Only the fields present in the request are touched, so a cell edit in the
+			// webview updates one column and leaves the rest of the record alone.
+			if (json.isMember("description"))
+			{
+				memset(rec.description, 0, sizeof(rec.description));
+				strncpy((char*)rec.description, json["description"].asCString(), sizeof(rec.description) - 1);
+			}
+			if (json.isMember("label"))
+			{
+				memset(rec.label, 0, sizeof(rec.label));
+				strncpy((char*)rec.label, json["label"].asCString(), sizeof(rec.label) - 1);
+			}
+			if (json.isMember("auto_manual"))
+				rec.auto_manual = (uint8_t)json["auto_manual"].asInt();
+			if (json.isMember("output"))
+				rec.value = (uint8_t)json["output"].asInt();
+			if (json.isMember("state1"))
+				rec.override_1_value = (uint8_t)json["state1"].asInt();
+			if (json.isMember("state2"))
+				rec.override_2_value = (uint8_t)json["state2"].asInt();
+			if (json.isMember("holiday1"))
+			{
+				int holiday_1 = json["holiday1"].asInt();
+				if ((holiday_1 >= 1) && (holiday_1 <= BAC_HOLIDAY_COUNT))
+				{
+					rec.override_1.panel = (uint8_t)temp_panel_id;
+					rec.override_1.point_type = BAC_HOL + 1;
+					rec.override_1.number = (uint8_t)(holiday_1 - 1);
+				}
+				else
+				{
+					rec.override_1.panel = 0;
+					rec.override_1.point_type = 0;
+					rec.override_1.number = 0;
+				}
+			}
+			if (json.isMember("holiday2"))
+			{
+				int holiday_2 = json["holiday2"].asInt();
+				if ((holiday_2 >= 1) && (holiday_2 <= BAC_HOLIDAY_COUNT))
+				{
+					rec.override_2.panel = (uint8_t)temp_panel_id;
+					rec.override_2.point_type = BAC_HOL + 1;
+					rec.override_2.number = (uint8_t)(holiday_2 - 1);
+				}
+				else
+				{
+					rec.override_2.panel = 0;
+					rec.override_2.point_type = 0;
+					rec.override_2.number = 0;
+				}
+			}
+
+			// Write_Private_Data_Blocking sends m_Weekly_data for WRITESCHEDULE_T3000,
+			// so the edited record goes through that working copy.
+			m_Weekly_data.at(entry_index) = rec;
+			unsigned int temp_objectinstance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=SCH, Index=%d"), temp_objectinstance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			int n_ret = Write_Private_Data_Blocking(WRITESCHEDULE_T3000, entry_index, entry_index, g_bac_instance);
+			if (n_ret > 0)
+			{
+				memcpy(&g_Weekly_data.at(temp_panel_id).at(entry_index), &rec, sizeof(Str_weekly_routine_point));
+				int n_index = SearchDataIndexByPanel(temp_panel_id, READWEEKLYROUTINE_T3000, entry_index);
+				if ((n_index >= 0) && (n_index <= 255))
+				{
+					memcpy(&m_backbround_data.at(n_index).ret_data.m_group_schedual_data, &g_Weekly_data[temp_panel_id].at(entry_index), sizeof(Str_weekly_routine_point));
+				}
+			}
+			else
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+
+			// Weekly time table from the "Edit Schedule" dialog: times and per-cell flags
+			// are two separate private transfers, same as the desktop dialog does.
+			if (json.isMember("time"))
+			{
+				for (int col = 0; col < 9; col++)
+				{
+					for (int row = 0; row < 8; row++)
+					{
+						m_Schedual_Time_data.at(entry_index).Schedual_Day_Time[row][col].time_hours = (uint8_t)json["time"][col][row]["hours"].asInt();
+						m_Schedual_Time_data.at(entry_index).Schedual_Day_Time[row][col].time_minutes = (uint8_t)json["time"][col][row]["minutes"].asInt();
+						m_Schedual_time_flag.at(entry_index).Time_flag[row][col] = (uint8_t)json["time"][col][row]["flag"].asInt();
+					}
+				}
+				if (Write_Private_Data_Blocking(WRITETIMESCHEDULE_T3000, entry_index, entry_index, g_bac_instance) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Write schedule time timeout."));
+					break;
+				}
+				Write_Private_Data_Blocking(WRITE_SCHEDUAL_TIME_FLAG, entry_index, entry_index, g_bac_instance);
 			}
 			break;
 		}
