@@ -3016,6 +3016,19 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["value"] = g_Annual_data[npanel_id].at(hol_idx).value;
 							tempjson["data"]["device_data"][point_idx]["unused"] = g_Annual_data[npanel_id].at(hol_idx).unused;
 
+							// Calendar date list of this holiday: a day-of-year bitmap of 46 bytes
+							// (bit n = day n+1 of a non-leap year), the same layout the desktop insert
+							// dialog edits.  Cached per panel in gp_DayState, like the other fields.
+							if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READANNUALSCHEDULE_T3000,
+								(uint8_t)hol_idx, (uint8_t)hol_idx, ANNUAL_CODE_SIZE, 4) > 0)
+							{
+								memcpy(gp_DayState[npanel_id][hol_idx], g_DayState[hol_idx], ANNUAL_CODE_SIZE);
+							}
+							for (int m = 0; m < ANNUAL_CODE_SIZE; m++)
+							{
+								tempjson["data"]["device_data"][point_idx]["data"][m] = gp_DayState[npanel_id][hol_idx][m];
+							}
+
 							point_idx++;
 						}
 
@@ -3600,6 +3613,88 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 			{
 				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
 				break;
+			}
+			break;
+		}
+		case BAC_HOL:  // Holidays / Annual Routines (BACnet Calendar)
+		{
+			if ((entry_index < 0) || (entry_index + 1 > BAC_HOLIDAY_COUNT))
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				break;
+			}
+		
+			// Same shape as the GRP branch: start from the record cached for this panel
+			// (Action 17 fills it), or read the one holiday from the device when the
+			// panel was never read.
+			Str_annual_routine_point rec;
+			if ((temp_panel_id < (int)g_Annual_data.size()) &&
+				(entry_index < (int)g_Annual_data[temp_panel_id].size()))
+			{
+				rec = g_Annual_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READANNUALROUTINE_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Str_annual_routine_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				memcpy(&rec, &s_Annual_data[entry_index], sizeof(Str_annual_routine_point));
+			}
+		
+			if (json.isMember("description"))
+			{
+				memset(rec.description, 0, sizeof(rec.description));
+				strncpy((char*)rec.description, json["description"].asCString(), STR_ANNUAL_DESCRIPTION_LENGTH - 1);
+			}
+			if (json.isMember("label"))
+			{
+				memset(rec.label, 0, sizeof(rec.label));
+				strncpy((char*)rec.label, json["label"].asCString(), STR_ANNUAL_LABEL_LENGTH - 1);
+			}
+			if (json.isMember("value"))
+				rec.value = json["value"].asInt() ? 1 : 0;
+			if (json.isMember("auto_manual"))
+				rec.auto_manual = json["auto_manual"].asInt() ? 1 : 0;
+		
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+		
+			// WRITEHOLIDAY_T3000 puts m_Annual_data[entry_index] on the wire.
+			m_Annual_data.at(entry_index) = rec;
+			int ret_results = Write_Private_Data_Blocking(WRITEHOLIDAY_T3000, entry_index, entry_index, g_bac_instance);
+			if (ret_results <= 0)
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			if ((temp_panel_id < (int)g_Annual_data.size()) &&
+				(entry_index < (int)g_Annual_data[temp_panel_id].size()))
+			{
+				memcpy(&g_Annual_data[temp_panel_id].at(entry_index), &rec, sizeof(Str_annual_routine_point));
+			}
+		
+			// Date list (day-of-year bitmap) when the payload carries one.
+			if (json.isMember("data") && json["data"].isArray() && ((int)json["data"].size() >= ANNUAL_CODE_SIZE))
+			{
+				for (int m = 0; m < ANNUAL_CODE_SIZE; m++)
+					g_DayState[entry_index][m] = (byte)json["data"][m].asInt();
+				// WRITEANNUALSCHEDULE_T3000 puts g_DayState[entry_index] on the wire, so the
+				// per-panel cache follows what was actually sent.
+				if (Write_Private_Data_Blocking(WRITEANNUALSCHEDULE_T3000, entry_index, entry_index, g_bac_instance) > 0)
+				{
+					memcpy(gp_DayState[temp_panel_id][entry_index], g_DayState[entry_index], ANNUAL_CODE_SIZE);
+				}
 			}
 			break;
 		}
@@ -4189,6 +4284,8 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 				gp_DayState[panel_id][entry_index][m] = json["data"]["data"][m].asInt();
 			}
 
+			// WRITEANNUALSCHEDULE_T3000 puts g_DayState[entry_index] on the wire, not gp_DayState.
+			memcpy(g_DayState[entry_index], gp_DayState[panel_id][entry_index], ANNUAL_CODE_SIZE);
 			n_ret = Write_Private_Data_Blocking(WRITEANNUALSCHEDULE_T3000, entry_index, entry_index, g_bac_instance);
 			if (n_ret > 0)
 			{
