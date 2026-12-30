@@ -2934,6 +2934,69 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 				break;
 			}
 
+			case ENUM_ARRAY:  // Arrays / Array name + size (16 records)
+			{
+				if (entry_index_end >= entry_index_start)
+				{
+					if ((int)m_Array_data.size() < BAC_ARRAY_ITEM_COUNT)
+						m_Array_data.resize(BAC_ARRAY_ITEM_COUNT);
+					// Per-panel cache for Action 16 writes, same shape as g_Annual_data.
+					if ((int)g_array_data.size() <= temp_panel_id)
+						g_array_data.resize(temp_panel_id + 1);
+					if ((int)g_array_data[temp_panel_id].size() < BAC_ARRAY_ITEM_COUNT)
+						g_array_data[temp_panel_id].resize(BAC_ARRAY_ITEM_COUNT);
+
+					for (int idx = entry_index_start; idx <= entry_index_end; idx++)
+					{
+						if (idx >= BAC_ARRAY_ITEM_COUNT)
+							break;
+
+						// READARRAY_T3000 has a single s_Array_data slot for blocking reads,
+						// so the records are read one at a time.
+						if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READARRAY_T3000,
+							(uint8_t)idx, (uint8_t)idx, sizeof(Str_array_point), 4) > 0)
+						{
+							memcpy(&g_array_data[temp_panel_id].at(idx), &s_Array_data, sizeof(Str_array_point));
+							Sleep(SEND_COMMAND_DELAY_TIME);
+						}
+						else
+						{
+							CString errorLog;
+							errorLog.Format(_T("ERROR: Read array failed index=%d"), idx);
+							WriteHandleWebViewMsgLog(_T("GET_WEBVIEW_LIST"), errorLog, 0);
+
+							if (msg_source == 0)
+								SetPaneString(BAC_SHOW_MISSION_RESULTS, errorLog);
+							WrapErrorMessage(builder, tempjson, outmsg, errorLog);
+							if ((debug_item_show == DEBUG_SHOW_MESSAGE_THREAD) || (debug_item_show == DEBUG_SHOW_ALL))
+							{
+								DFTrace(errorLog);
+							}
+							continue;
+						}
+
+						int npanel_id = temp_panel_id;
+						const Str_array_point& rec = g_array_data[npanel_id].at(idx);
+
+						char array_label[STR_ARRAY_NAME_LENGTH + 1];
+						memset(array_label, 0, sizeof(array_label));
+						memcpy_s(array_label, sizeof(array_label), rec.label, STR_ARRAY_NAME_LENGTH);
+						array_label[STR_ARRAY_NAME_LENGTH] = '\0';
+
+						tempjson["data"]["device_data"][point_idx]["pid"] = npanel_id;
+						tempjson["data"]["device_data"][point_idx]["type"] = "ARRAY";
+						tempjson["data"]["device_data"][point_idx]["index"] = idx;
+						tempjson["data"]["device_data"][point_idx]["id"] = "AR" + to_string(idx + 1);
+						tempjson["data"]["device_data"][point_idx]["command"] = to_string(npanel_id) + "AR" + to_string(idx + 1);
+						tempjson["data"]["device_data"][point_idx]["label"] = array_label;
+						tempjson["data"]["device_data"][point_idx]["array_size"] = (unsigned short)rec.array_size;
+
+						point_idx++;
+					}
+				}
+				break;
+			}
+
 			case BAC_HOL:  // Holidays / Annual Routines
 			{
 				if (entry_index_end >= entry_index_start)
@@ -3711,6 +3774,78 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 			{
 				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
 				break;
+			}
+			break;
+		}
+		case ENUM_ARRAY:  // Arrays / Array name + size (16 records)
+		{
+			if ((entry_index < 0) || (entry_index + 1 > BAC_ARRAY_ITEM_COUNT))
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_ARRAY_ITEM_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+
+			if ((int)m_Array_data.size() < BAC_ARRAY_ITEM_COUNT)
+				m_Array_data.resize(BAC_ARRAY_ITEM_COUNT);
+
+			// Start from the record cached for this panel (Action 17 fills it), or read
+			// the one array from the device when the panel was never read.
+			Str_array_point rec;
+			if ((temp_panel_id < (int)g_array_data.size()) &&
+				(entry_index < (int)g_array_data[temp_panel_id].size()))
+			{
+				rec = g_array_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READARRAY_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Str_array_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				rec = s_Array_data;
+			}
+
+			if (json.isMember("label"))
+			{
+				memset(rec.label, 0, sizeof(rec.label));
+				strncpy((char*)rec.label, json["label"].asCString(), STR_ARRAY_NAME_LENGTH);
+			}
+			if (json.isMember("array_size"))
+				rec.array_size = (uint16_t)json["array_size"].asInt();
+
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=ARRAY, Index=%d"),
+				g_Device_Basic_Setting[temp_panel_id].reg.object_instance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			// WRITEARRAY_T3000 puts m_Array_data[entry_index] on the wire.
+			m_Array_data.at(entry_index) = rec;
+			int ret_results = Write_Private_Data_Blocking(WRITEARRAY_T3000, entry_index, entry_index, g_bac_instance);
+			if (ret_results <= 0)
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			if ((temp_panel_id < (int)g_array_data.size()) &&
+				(entry_index < (int)g_array_data[temp_panel_id].size()))
+			{
+				memcpy(&g_array_data[temp_panel_id].at(entry_index), &rec, sizeof(Str_array_point));
 			}
 			break;
 		}

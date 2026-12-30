@@ -1068,6 +1068,7 @@ extern vector <Str_out_point> m_Output_data;
 extern vector <Str_in_point>  m_Input_data;
 extern vector <Str_program_point>  m_Program_data;
 extern vector <Str_array_point> m_Array_data;
+extern vector < vector<Str_array_point> > g_array_data;
 extern vector <Str_variable_point>  m_Variable_data;
 extern vector <Str_variable_point>  m_pvar_data;
 extern vector <Str_weekly_routine_point> m_Weekly_data;
