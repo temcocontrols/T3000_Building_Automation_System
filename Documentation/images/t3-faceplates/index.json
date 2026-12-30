@@ -1,0 +1,280 @@
+[
+  {
+    "model": "T3-BB",
+    "file": "svg/t3-bb.svg",
+    "in": 32,
+    "do": 12,
+    "ao": 12,
+    "channels": 56,
+    "minis": [
+      1,
+      5
+    ]
+  },
+  {
+    "model": "T3-NG3",
+    "file": "svg/t3-ng3.svg",
+    "in": 24,
+    "do": 8,
+    "ao": 5,
+    "channels": 37,
+    "minis": [
+      22
+    ]
+  },
+  {
+    "model": "T3-RMC-1232",
+    "file": "svg/t3-rmc-1232.svg",
+    "in": 32,
+    "do": 4,
+    "ao": 0,
+    "channels": 36,
+    "minis": [
+      29
+    ]
+  },
+  {
+    "model": "T332AI",
+    "file": "svg/t332ai.svg",
+    "in": 32,
+    "do": 0,
+    "ao": 0,
+    "channels": 32,
+    "minis": [
+      53
+    ]
+  },
+  {
+    "model": "T3-AIRLAB",
+    "file": "svg/t3-airlab.svg",
+    "in": 32,
+    "do": 0,
+    "ao": 0,
+    "channels": 32,
+    "minis": [
+      15
+    ]
+  },
+  {
+    "model": "CM5",
+    "file": "svg/cm5.svg",
+    "in": 18,
+    "do": 10,
+    "ao": 0,
+    "channels": 28,
+    "minis": [
+      0
+    ]
+  },
+  {
+    "model": "T36CTA",
+    "file": "svg/t36cta.svg",
+    "in": 24,
+    "do": 2,
+    "ao": 0,
+    "channels": 26,
+    "minis": [
+      95
+    ]
+  },
+  {
+    "model": "T3-LB",
+    "file": "svg/t3-lb.svg",
+    "in": 16,
+    "do": 6,
+    "ao": 4,
+    "channels": 26,
+    "minis": [
+      2,
+      6
+    ]
+  },
+  {
+    "model": "T3-RMC",
+    "file": "svg/t3-rmc.svg",
+    "in": 18,
+    "do": 7,
+    "ao": 0,
+    "channels": 25,
+    "minis": [
+      19
+    ]
+  },
+  {
+    "model": "T3-OEM-12I",
+    "file": "svg/t3-oem-12i.svg",
+    "in": 14,
+    "do": 5,
+    "ao": 4,
+    "channels": 23,
+    "minis": [
+      14
+    ]
+  },
+  {
+    "model": "T38AI8AO6DO",
+    "file": "svg/t38ai8ao6do.svg",
+    "in": 8,
+    "do": 6,
+    "ao": 8,
+    "channels": 22,
+    "minis": [
+      44
+    ]
+  },
+  {
+    "model": "T322AI",
+    "file": "svg/t322ai.svg",
+    "in": 22,
+    "do": 0,
+    "ao": 0,
+    "channels": 22,
+    "minis": [
+      43
+    ]
+  },
+  {
+    "model": "T3-TB-EX",
+    "file": "svg/t3-tb-ex.svg",
+    "in": 8,
+    "do": 8,
+    "ao": 6,
+    "channels": 22,
+    "minis": [
+      4,
+      7
+    ]
+  },
+  {
+    "model": "T3-TB-11I",
+    "file": "svg/t3-tb-11i.svg",
+    "in": 11,
+    "do": 6,
+    "ao": 5,
+    "channels": 22,
+    "minis": [
+      12
+    ]
+  },
+  {
+    "model": "T3-OEM",
+    "file": "svg/t3-oem.svg",
+    "in": 12,
+    "do": 5,
+    "ao": 4,
+    "channels": 21,
+    "minis": [
+      11
+    ]
+  },
+  {
+    "model": "T3-TB",
+    "file": "svg/t3-tb.svg",
+    "in": 11,
+    "do": 6,
+    "ao": 2,
+    "channels": 19,
+    "minis": [
+      3
+    ]
+  },
+  {
+    "model": "TSTAT11",
+    "file": "svg/tstat11.svg",
+    "in": 10,
+    "do": 5,
+    "ao": 2,
+    "channels": 17,
+    "minis": [
+      31
+    ]
+  },
+  {
+    "model": "TSTAT10",
+    "file": "svg/tstat10.svg",
+    "in": 10,
+    "do": 5,
+    "ao": 2,
+    "channels": 17,
+    "minis": [
+      9
+    ]
+  },
+  {
+    "model": "Hub",
+    "file": "svg/hub.svg",
+    "in": 10,
+    "do": 5,
+    "ao": 2,
+    "channels": 17,
+    "minis": [
+      30
+    ]
+  },
+  {
+    "model": "T3-FAN-MODULE",
+    "file": "svg/t3-fan-module.svg",
+    "in": 12,
+    "do": 0,
+    "ao": 1,
+    "channels": 13,
+    "minis": [
+      13
+    ]
+  },
+  {
+    "model": "T3-3IIC",
+    "file": "svg/t3-3iic.svg",
+    "in": 10,
+    "do": 0,
+    "ao": 3,
+    "channels": 13,
+    "minis": [
+      26
+    ]
+  },
+  {
+    "model": "T3PT12",
+    "file": "svg/t3pt12.svg",
+    "in": 12,
+    "do": 0,
+    "ao": 0,
+    "channels": 12,
+    "minis": [
+      46
+    ]
+  },
+  {
+    "model": "T3-ESP-LW",
+    "file": "svg/t3-esp-lw.svg",
+    "in": 0,
+    "do": 0,
+    "ao": 6,
+    "channels": 6,
+    "minis": [
+      21
+    ]
+  },
+  {
+    "model": "T3-Nano",
+    "file": "svg/t3-nano.svg",
+    "in": 0,
+    "do": 0,
+    "ao": 0,
+    "channels": 0,
+    "minis": [
+      8
+    ]
+  },
+  {
+    "model": "T3-BMS",
+    "file": "svg/t3-bms.svg",
+    "in": 0,
+    "do": 0,
+    "ao": 0,
+    "channels": 0,
+    "minis": [
+      10
+    ]
+  }
+]
