@@ -3037,6 +3037,104 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 				break;
 			}
 
+			case BAC_ALARMM:  // Alarm log / BACnet alarm monitoring (16 records)
+			{
+				if (entry_index_end >= entry_index_start)
+				{
+					// Calculate number of groups needed (round up)
+					int totalCount = entry_index_end - entry_index_start + 1;
+					int groupSize = BAC_READ_ALARMLOG_GROUP_NUMBER;  // 4
+					int read_alarm_group = (totalCount + groupSize - 1) / groupSize;
+
+					for (int i = 0; i < read_alarm_group; ++i)
+					{
+						int temp_start = entry_index_start + i * groupSize;
+						if (temp_start > entry_index_end) // Prevent overflow
+							break;
+
+						int temp_end = temp_start + groupSize - 1;
+						if (temp_end > entry_index_end)
+							temp_end = entry_index_end;
+
+						// Ensure not exceeding global max count
+						if (temp_start >= BAC_ALARMLOG_COUNT)
+							break;
+						if (temp_end >= BAC_ALARMLOG_COUNT)
+							temp_end = BAC_ALARMLOG_COUNT - 1;
+
+						// Blocking read for each group. READALARM_T3000 fills m_alarmlog_data.
+						if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READALARM_T3000,
+							(uint8_t)temp_start, (uint8_t)temp_end, sizeof(Alarm_point), 4) > 0)
+						{
+							if ((int)m_alarmlog_data.size() < BAC_ALARMLOG_COUNT)
+								m_alarmlog_data.resize(BAC_ALARMLOG_COUNT);
+							// Per-panel cache for Action 16 writes, same shape as g_Annual_data.
+							if ((int)g_alarmlog_data.size() <= temp_panel_id)
+								g_alarmlog_data.resize(temp_panel_id + 1);
+							if ((int)g_alarmlog_data[temp_panel_id].size() < BAC_ALARMLOG_COUNT)
+								g_alarmlog_data[temp_panel_id].resize(BAC_ALARMLOG_COUNT);
+
+							for (int idx = temp_start; idx <= temp_end; ++idx)
+							{
+								if (idx < BAC_ALARMLOG_COUNT)
+									memcpy(&g_alarmlog_data[temp_panel_id].at(idx), &m_alarmlog_data.at(idx), sizeof(Alarm_point));
+							}
+
+							Sleep(SEND_COMMAND_DELAY_TIME);
+						}
+						else
+						{
+							CString errorLog;
+							errorLog.Format(_T("ERROR: Read alarm failed start=%d, end=%d"),
+								temp_start, temp_end);
+							WriteHandleWebViewMsgLog(_T("GET_WEBVIEW_LIST"), errorLog, 0);
+
+							if (msg_source == 0)
+								SetPaneString(BAC_SHOW_MISSION_RESULTS, errorLog);
+							WrapErrorMessage(builder, tempjson, outmsg, errorLog);
+							if ((debug_item_show == DEBUG_SHOW_MESSAGE_THREAD) || (debug_item_show == DEBUG_SHOW_ALL))
+							{
+								DFTrace(errorLog);
+							}
+							continue;
+						}
+
+						int npanel_id = temp_panel_id;
+						for (int idx = temp_start; idx <= temp_end; idx++)
+						{
+							int alarm_idx = idx;
+							const Alarm_point& rec = g_alarmlog_data[npanel_id].at(alarm_idx);
+
+							char alarm_msg[ALARM_MESSAGE_SIZE + 1];
+							memset(alarm_msg, 0, sizeof(alarm_msg));
+							memcpy_s(alarm_msg, sizeof(alarm_msg), rec.alarm_message, ALARM_MESSAGE_SIZE);
+							alarm_msg[ALARM_MESSAGE_SIZE] = '\0';
+
+							tempjson["data"]["device_data"][point_idx]["pid"] = npanel_id;
+							tempjson["data"]["device_data"][point_idx]["type"] = "ALARM";
+							tempjson["data"]["device_data"][point_idx]["index"] = alarm_idx;
+							tempjson["data"]["device_data"][point_idx]["id"] = "ALM" + to_string(alarm_idx + 1);
+							tempjson["data"]["device_data"][point_idx]["command"] = to_string(npanel_id) + "ALM" + to_string(alarm_idx + 1);
+
+							tempjson["data"]["device_data"][point_idx]["alarm"] = rec.alarm;
+							tempjson["data"]["device_data"][point_idx]["panel"] = (unsigned char)rec.alarm_panel;
+							tempjson["data"]["device_data"][point_idx]["message"] = alarm_msg;
+							tempjson["data"]["device_data"][point_idx]["alarm_time"] = rec.alarm_time;
+							tempjson["data"]["device_data"][point_idx]["acknowledged"] = rec.acknowledged;
+							tempjson["data"]["device_data"][point_idx]["restored"] = rec.restored;
+							tempjson["data"]["device_data"][point_idx]["ddelete"] = rec.ddelete;
+							tempjson["data"]["device_data"][point_idx]["alarm_id"] = rec.alarm_id;
+							tempjson["data"]["device_data"][point_idx]["level"] = rec.level;
+							tempjson["data"]["device_data"][point_idx]["cond_type"] = rec.cond_type;
+							tempjson["data"]["device_data"][point_idx]["alarm_count"] = (int)rec.alarm_count;
+
+							point_idx++;
+						}
+					} // for groups
+				}
+				break;
+			}
+
 			case BAC_AMON:
 			{
 				if (entry_index_end >= entry_index_start)
@@ -3613,6 +3711,77 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 			{
 				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
 				break;
+			}
+			break;
+		}
+		case BAC_ALARMM:  // Alarm log / BACnet alarm monitoring (16 records)
+		{
+			if ((entry_index < 0) || (entry_index + 1 > BAC_ALARMLOG_COUNT))
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_ALARMLOG_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+
+			if ((int)m_alarmlog_data.size() < BAC_ALARMLOG_COUNT)
+				m_alarmlog_data.resize(BAC_ALARMLOG_COUNT);
+
+			// Start from the record cached for this panel (Action 17 fills it), or read
+			// the one alarm from the device when the panel was never read.
+			Alarm_point rec;
+			if ((temp_panel_id < (int)g_alarmlog_data.size()) &&
+				(entry_index < (int)g_alarmlog_data[temp_panel_id].size()))
+			{
+				rec = g_alarmlog_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READALARM_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Alarm_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				rec = m_alarmlog_data.at(entry_index);
+			}
+
+			if (json.isMember("acknowledged"))
+				rec.acknowledged = json["acknowledged"].asInt() ? 1 : 0;
+			if (json.isMember("restored"))
+				rec.restored = json["restored"].asInt() ? 1 : 0;
+			if (json.isMember("ddelete"))
+				rec.ddelete = json["ddelete"].asInt() ? 1 : 0;
+
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=ALARM, Index=%d"),
+				g_Device_Basic_Setting[temp_panel_id].reg.object_instance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			// WRITEALARM_T3000 puts m_alarmlog_data[entry_index] on the wire.
+			m_alarmlog_data.at(entry_index) = rec;
+			int ret_results = Write_Private_Data_Blocking(WRITEALARM_T3000, entry_index, entry_index, g_bac_instance);
+			if (ret_results <= 0)
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			if ((temp_panel_id < (int)g_alarmlog_data.size()) &&
+				(entry_index < (int)g_alarmlog_data[temp_panel_id].size()))
+			{
+				memcpy(&g_alarmlog_data[temp_panel_id].at(entry_index), &rec, sizeof(Alarm_point));
 			}
 			break;
 		}
