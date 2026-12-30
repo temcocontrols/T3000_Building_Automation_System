@@ -3198,6 +3198,199 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 				break;
 			}
 
+			// Entry type is the READ_REMOTE_POINT command id (40), same as READ_MISC (96)
+			// and READ_SETTING_COMMAND (98) — the Network Point window's record set has no
+			// Point_type_equate enumerator.
+			case READ_REMOTE_POINT:  // Network Points / remote points of sub-devices (128 records)
+			{
+				if (entry_index_end >= entry_index_start)
+				{
+					if ((int)m_remote_point_data.size() < BAC_REMOTE_POINT_COUNT)
+						m_remote_point_data.resize(BAC_REMOTE_POINT_COUNT);
+
+					int totalCount = entry_index_end - entry_index_start + 1;
+					int groupSize = BAC_REMOTE_POINT_GROUP_NUMBER;  // 20
+					int read_group = (totalCount + groupSize - 1) / groupSize;
+
+					for (int g = 0; g < read_group; ++g)
+					{
+						int temp_start = entry_index_start + g * groupSize;
+						if (temp_start > entry_index_end)
+							break;
+						int temp_end = temp_start + groupSize - 1;
+						if (temp_end > entry_index_end)
+							temp_end = entry_index_end;
+						if (temp_start >= BAC_REMOTE_POINT_COUNT)
+							break;
+						if (temp_end >= BAC_REMOTE_POINT_COUNT)
+							temp_end = BAC_REMOTE_POINT_COUNT - 1;
+
+						// READ_REMOTE_POINT fills m_remote_point_data[start..end]; the desktop
+						// Network Point window reads it in the same groups of 20.
+						if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READ_REMOTE_POINT,
+							(uint8_t)temp_start, (uint8_t)temp_end, sizeof(Str_remote_point), 4) > 0)
+						{
+							Sleep(SEND_COMMAND_DELAY_TIME);
+						}
+						else
+						{
+							CString errorLog;
+							errorLog.Format(_T("ERROR: Read remote point failed start=%d, end=%d"), temp_start, temp_end);
+							WriteHandleWebViewMsgLog(_T("GET_WEBVIEW_LIST"), errorLog, 0);
+							if (msg_source == 0)
+								SetPaneString(BAC_SHOW_MISSION_RESULTS, errorLog);
+							WrapErrorMessage(builder, tempjson, outmsg, errorLog);
+							continue;
+						}
+
+						int npanel_id = temp_panel_id;
+						for (int idx = temp_start; idx <= temp_end; idx++)
+						{
+							const Str_remote_point& rec = m_remote_point_data.at(idx);
+
+							// Same derivation as the desktop Network Point window (BacnetRemotePoint.cpp).
+							unsigned char t_type = (unsigned char)((rec.point.point_type & 0x1F) | (rec.point.network & 0x60));
+							unsigned char high_3bit = (unsigned char)((rec.point.point_type & 0xE0) >> 5);
+							unsigned short dev_reg;
+							if (((t_type == MB_REG + 1) || (t_type == COIL_REG + 1) ||
+								 (t_type == DIS_INPUT_REG + 1) || (t_type == INPUT_REG + 1)) &&
+								(rec.point.network >= 128))
+							{
+								dev_reg = (unsigned short)(rec.point.number + ((rec.point.network - 128) * 8 + high_3bit) * 256);
+							}
+							else
+							{
+								dev_reg = (unsigned short)(high_3bit * 256 + rec.point.number);
+							}
+
+							const char* type_name = "";
+							switch (t_type)
+							{
+								case BAC_OUT + 1: type_name = "OUT"; break;
+								case BAC_IN + 1: type_name = "IN"; break;
+								case BAC_VAR + 1: type_name = "VAR"; break;
+								case COIL_REG + 1: type_name = "COIL_REG"; break;
+								case DIS_INPUT_REG + 1: type_name = "DIS_INPUT_REG"; break;
+								case INPUT_REG + 1: type_name = "INPUT_REG"; break;
+								case MB_REG + 1: type_name = "MB_REG"; break;
+								case BAC_AV + 1: type_name = "AV"; break;
+								case BAC_AI + 1: type_name = "AI"; break;
+								case BAC_AO + 1: type_name = "AO"; break;
+								case BAC_BO + 1: type_name = "BO"; break;
+								case BAC_MSV + 1: type_name = "MSV"; break;
+								case BAC_BV + 1: type_name = "BV"; break;
+								case BAC_BI + 1: type_name = "BI"; break;
+								case BAC_HOLDING_FLOAT_ABCD + 1: type_name = "MB_REG_FLOAT_ABCD"; break;
+								case BAC_HOLDING_FLOAT_CDAB + 1: type_name = "MB_REG_FLOAT_CDAB"; break;
+								case BAC_HOLDING_FLOAT_BADC + 1: type_name = "MB_REG_FLOAT_BADC"; break;
+								case BAC_HOLDING_FLOAT_DCBA + 1: type_name = "MB_REG_FLOAT_DCBA"; break;
+								case BAC_INPUT_FLOAT_ABCD + 1: type_name = "MB_INPUT_FLOAT_ABCD"; break;
+								case BAC_INPUT_FLOAT_CDAB + 1: type_name = "MB_INPUT_FLOAT_CDAB"; break;
+								case BAC_INPUT_FLOAT_BADC + 1: type_name = "MB_INPUT_FLOAT_BADC"; break;
+								case BAC_INPUT_FLOAT_DCBA + 1: type_name = "MB_INPUT_FLOAT_DCBA"; break;
+								default: break;
+							}
+
+							const bool is_float_type =
+								(t_type == BAC_HOLDING_FLOAT_ABCD + 1) || (t_type == BAC_HOLDING_FLOAT_CDAB + 1) ||
+								(t_type == BAC_HOLDING_FLOAT_BADC + 1) || (t_type == BAC_HOLDING_FLOAT_DCBA + 1) ||
+								(t_type == BAC_INPUT_FLOAT_ABCD + 1) || (t_type == BAC_INPUT_FLOAT_CDAB + 1) ||
+								(t_type == BAC_INPUT_FLOAT_BADC + 1) || (t_type == BAC_INPUT_FLOAT_DCBA + 1);
+
+							char value_text[32] = { 0 };
+							if (rec.device_online)
+							{
+								if (is_float_type)
+									sprintf_s(value_text, sizeof(value_text), "%.3f", ((float)rec.point_value) / 1000);
+								else
+									sprintf_s(value_text, sizeof(value_text), "%d", rec.point_value / 1000);
+							}
+							else
+							{
+								sprintf_s(value_text, sizeof(value_text), "-");
+							}
+
+							const bool no_description = (t_type == COIL_REG + 1) || (t_type == DIS_INPUT_REG + 1) ||
+								(t_type == INPUT_REG + 1);
+							// The desktop leaves the row empty when the panel/device are both 0, and also
+							// clears it when the register is past the address table and the type is not MB_REG.
+							bool blank_row = ((rec.point.sub_panel == 0) && (rec.point.panel == 0));
+							if (!blank_row && !no_description &&
+								(dev_reg >= (sizeof(TSTAT_5ABCDFG_LED_ADDRESS) / sizeof(TSTAT_5ABCDFG_LED_ADDRESS[0]))) &&
+								(t_type != MB_REG + 1))
+							{
+								blank_row = true;
+							}
+
+							std::string description;
+							if (!blank_row && !no_description)
+							{
+								const char* address_name = "";
+								unsigned char nFlag = rec.product_id;
+								if ((nFlag == PM_TSTAT6) || (nFlag == PM_TSTAT7) || (nFlag == PM_TSTAT5i) ||
+									(nFlag == PM_TSTAT8) || (nFlag == PM_TSTAT9))
+								{
+									if (dev_reg < (sizeof(TSTAT_6_ADDRESS) / sizeof(TSTAT_6_ADDRESS[0])))
+										address_name = TSTAT_6_ADDRESS[dev_reg].AddressName;
+								}
+								else if ((nFlag == PM_TSTATRUNAR) || (nFlag == PM_TSTAT5E) || (nFlag == PM_PM5E) ||
+									(nFlag == PM_TSTAT5H) || (nFlag == PM_TSTAT5G))
+								{
+									if (dev_reg < (sizeof(TSTAT_5EH_LCD_ADDRESS) / sizeof(TSTAT_5EH_LCD_ADDRESS[0])))
+										address_name = TSTAT_5EH_LCD_ADDRESS[dev_reg].AddressName;
+								}
+								else if (nFlag == PM_T36CT)
+								{
+									if (dev_reg < T3_REG_TOTAL_COUNT)
+										address_name = T3_6CT[dev_reg].AddressName;
+								}
+								else if (nFlag == PM_T3PT10)
+								{
+									if (dev_reg < T3_REG_TOTAL_COUNT)
+										address_name = T3_RTD[dev_reg].AddressName;
+								}
+								else if (nFlag == PM_T38I13O)
+								{
+									if (dev_reg < T3_REG_TOTAL_COUNT)
+										address_name = T3_8I13O[dev_reg].AddressName;
+								}
+								description = address_name;
+								if (description.size() > 7 && _strnicmp(description.c_str(), "MODBUS_", 7) == 0)
+									description = description.substr(7);
+							}
+
+							tempjson["data"]["device_data"][point_idx]["pid"] = npanel_id;
+							tempjson["data"]["device_data"][point_idx]["type"] = "REMOTE";
+							tempjson["data"]["device_data"][point_idx]["index"] = idx;
+							tempjson["data"]["device_data"][point_idx]["id"] = "REM" + to_string(idx + 1);
+							tempjson["data"]["device_data"][point_idx]["command"] = to_string(npanel_id) + "REM" + to_string(idx + 1);
+							tempjson["data"]["device_data"][point_idx]["blank"] = blank_row;
+							tempjson["data"]["device_data"][point_idx]["main_panel"] = (int)rec.point.panel;
+							tempjson["data"]["device_data"][point_idx]["device_id"] = (int)rec.point.sub_panel;
+							tempjson["data"]["device_data"][point_idx]["point_number"] = (int)dev_reg;
+							tempjson["data"]["device_data"][point_idx]["object_instance"] = (unsigned int)rec.object_instance;
+							tempjson["data"]["device_data"][point_idx]["point_type"] = (int)t_type;
+							tempjson["data"]["device_data"][point_idx]["type_name"] = type_name;
+							tempjson["data"]["device_data"][point_idx]["value"] = value_text;
+							tempjson["data"]["device_data"][point_idx]["point_value"] = rec.point_value;
+							tempjson["data"]["device_data"][point_idx]["status"] = rec.device_online ? "OK" : "-";
+							tempjson["data"]["device_data"][point_idx]["description"] = description;
+							tempjson["data"]["device_data"][point_idx]["time_remaining"] = (int)rec.time_remaining;
+							tempjson["data"]["device_data"][point_idx]["network"] = (int)rec.point.network;
+							tempjson["data"]["device_data"][point_idx]["auto_manual"] = (int)rec.auto_manual;
+							tempjson["data"]["device_data"][point_idx]["digital_analog"] = (int)rec.digital_analog;
+							tempjson["data"]["device_data"][point_idx]["device_online"] = (int)rec.device_online;
+							tempjson["data"]["device_data"][point_idx]["product_id"] = (int)rec.product_id;
+							tempjson["data"]["device_data"][point_idx]["count"] = (int)rec.count;
+							tempjson["data"]["device_data"][point_idx]["read_write"] = (int)rec.read_write;
+
+							point_idx++;
+						}
+					} // for groups
+				}
+				break;
+			}
+
 			case BAC_AMON:
 			{
 				if (entry_index_end >= entry_index_start)
