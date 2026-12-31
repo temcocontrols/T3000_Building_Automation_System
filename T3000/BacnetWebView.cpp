@@ -3600,10 +3600,15 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 		}
 
 
-		// Generate final JSON response once for all devices
-		const std::string output = Json::writeString(builder, tempjson);
-		CString temp_cs(output.c_str());
-		outmsg = temp_cs;
+		// Generate final JSON response once for all devices.
+		// A refusal written by a case above (WrapErrorMessage) must survive: overwriting it
+		// turns a failed read into a plain request echo, which the web cannot tell from data.
+		if (outmsg.IsEmpty())
+		{
+			const std::string output = Json::writeString(builder, tempjson);
+			CString temp_cs(output.c_str());
+			outmsg = temp_cs;
+		}
 
 		break;
 	}
