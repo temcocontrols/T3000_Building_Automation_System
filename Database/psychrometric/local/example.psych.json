@@ -1,0 +1,70 @@
+{
+  "store": "local-repo",
+  "office_postgres": "192.168.0.3:5432",
+  "office_database": "t3000",
+  "office_schema": "psychrometric",
+  "office_reachable": false,
+  "serial_number": 0,
+  "charts": [
+    {
+      "index": 0,
+      "used": 1,
+      "name": "AHU-1",
+      "title": "Cooling",
+      "unit_si": 1,
+      "mode": "cooling",
+      "edit_locked": 0,
+      "pressure_kpa": 101.33,
+      "comfort_min_c": 20,
+      "comfort_max_c": 26,
+      "comfort_min_rh": 30,
+      "comfort_max_rh": 60,
+      "nodes": [
+        {
+          "index": 0,
+          "used": 1,
+          "role": "OA",
+          "name": "OUTSIDE AIR",
+          "temp_source": "manual",
+          "hum_source": "manual",
+          "dbt_c": 35.00,
+          "rh": 60.0,
+          "hum_ratio_g_per_kg": 21.40,
+          "enthalpy_kj_per_kg": 90.1,
+          "airflow": 250,
+          "show_name": 1,
+          "temp_point": {"panel": 0, "type": 0, "number": 0},
+          "hum_point": {"panel": 0, "type": 0, "number": 0}
+        },
+        {
+          "index": 1,
+          "used": 1,
+          "role": "SA",
+          "name": "SUPPLY AIR",
+          "temp_source": "manual",
+          "hum_source": "manual",
+          "dbt_c": 13.00,
+          "rh": 90.0,
+          "hum_ratio_g_per_kg": 8.37,
+          "enthalpy_kj_per_kg": 34.2,
+          "airflow": 1000,
+          "show_name": 1,
+          "temp_point": {"panel": 0, "type": 0, "number": 0},
+          "hum_point": {"panel": 0, "type": 0, "number": 0}
+        }
+      ],
+      "lines": [
+        {
+          "index": 0,
+          "used": 1,
+          "kind": "cool",
+          "name": "COOL",
+          "show_name": 1,
+          "prev_node": 0,
+          "next_node": 1,
+          "thickness": 2
+        }
+      ]
+    }
+  ]
+}

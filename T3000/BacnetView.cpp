@@ -2115,6 +2115,7 @@ void CDialogCM5_BacNet::OnInitialUpdate()
 		g_Weekly_data.push_back(m_Weekly_data);
 		g_variable_analog_unite.push_back(m_variable_analog_unite);
 		g_msv_data.push_back(m_msv_data);
+		g_psych_chart_data.push_back(m_psych_chart_data);
 		g_Schedual_time_flag.push_back(m_Schedual_time_flag);
 		g_json_screen_data.push_back(m_json_screen_data);
 		g_json_item_data.push_back(m_json_item_data);

@@ -1997,6 +1997,7 @@ vector <Str_table_point> m_analog_custmer_range;		vector < vector<Str_table_poin
 vector <Str_variable_uint_point> m_variable_analog_unite; vector < vector<Str_variable_uint_point> >  g_variable_analog_unite;
 vector <Str_Extio_point> m_extio_config_data;			vector < vector<Str_Extio_point> >			  g_extio_config_data;
 vector <Str_MSV> m_msv_data;                            vector < vector<Str_MSV> >					  g_msv_data;
+vector <Str_psychrometric_chart> m_psych_chart_data;    vector < vector<Str_psychrometric_chart> > g_psych_chart_data;
 vector <_Bac_Scan_Com_Info> m_bac_handle_Iam_data;
 vector <_Bac_Scan_results_Info> m_bac_scan_result_data;
 

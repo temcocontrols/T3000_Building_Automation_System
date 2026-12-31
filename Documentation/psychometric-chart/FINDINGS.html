@@ -1,0 +1,541 @@
+<html><head><meta charset='utf-8'><title>T3000 Psychrometric Chart findings</title><style>body{font-family:'DejaVu Sans',Arial,sans-serif;max-width:1100px;margin:24px auto;line-height:1.45;color:#222}
+table{border-collapse:collapse;width:100%;font-size:13px;margin:10px 0} th,td{border:1px solid #bbb;padding:5px 7px;vertical-align:top} th{background:#e8eef7}
+img{max-width:100%;border:1px solid #ccc;margin:8px 0} h1{color:#143a6b} h2{color:#143a6b;border-bottom:2px solid #143a6b;padding-bottom:3px;margin-top:28px} code{background:#f2f2f2;padding:1px 3px}</style></head><body><h1>T3000 Psychrometric Chart: current state, gaps, and test checklist</h1>
+<p>Prepared 2026-12-09 (Asia/Shanghai) for Maurice / CEO. Scope covers the ASHRAE HVAC process reference (OA / MA / RA / cooling curve), chart editing (add, subtract, move points, annotations, titles per mode and step), HVAC modes (free cooling, cooling, dehumidification, heating), equipment cues (damper, compressor, reversing valve, reheat/dehum), and a toggleable operating-history heatmap.</p>
+<p><strong>Evidence used</strong>
+- Source: local T3000 tree on the box, <code>/workspace/jobpost/repos/T3000_Building_Automation_System/</code> (branch <code>master</code>, commit 4618827, 2026-09-01).
+- Shipped exe: <code>T3000InstallShield/Psychrometry/WFA_psychometric_chart.exe</code> (DB version 7/18/2017), run on the box under Wine + Wine Mono. Its screenshots are labelled <strong>LIVE</strong>.
+- Manual: <code>HelpDocs/Psychrometry/Psychro Manual/Psychrometric Manual.pdf</code> (Temco Nepal, 2017). Its screenshots are labelled <strong>MANUAL</strong>.
+- Mock-ups of wanted features are labelled <strong>MOCK-UP</strong>. They are drawn on top of the live chart and are not app output.</p>
+<p><strong>Limits of this review</strong>
+- Every MAURICE machine is offline.
+- The CCTV PC (2227248f) is connected, but I found no T3000 or <code>WFA_psychometric_chart.exe</code> on its C: drive.
+- So there is no native-Windows run. Nothing touched any controller, SoftEther, or BlueIris.</p>
+<hr />
+<h2>1. Where the psych chart lives in T3000</h2>
+<p><img alt="T3000 menu path evidence" src="annotated/A00_t3000_menu_path_evidence.png" /></p>
+<ul>
+<li><strong>UI path:</strong> T3000 main menu, <strong>Tools &gt; Psychrometry</strong>. The tool is a separate WinForms program, <code>Psychrometry\WFA_psychometric_chart.exe</code>, that T3000 launches in its own window.</li>
+<li><strong>Evidence:</strong></li>
+<li><code>T3000/T3000.rc</code> line 11533: <code>MENUITEM "Psychrometry", ID_TOOLS_PSYCHROMETRY</code>, inside <code>POPUP "&amp;Tools"</code>.</li>
+<li><code>T3000/MainFrm.cpp</code> line 375: <code>ON_COMMAND(ID_TOOLS_PSYCHROMETRY, &amp;CMainFrame::OnToolsPsychrometry)</code>.</li>
+<li><code>MainFrm.cpp</code> lines 15697-15701: <code>ShellExecute(... g_strExePth + "Psychrometry\\WFA_psychometric_chart.exe" ...)</code>.</li>
+<li>The manual (p.40) says the same: "click on 'Psychrometric' under Tools in T3000".</li>
+<li><strong>Psych tool menus (live):</strong></li>
+<li><strong>File:</strong> Print, Save As (image), Save Configuration, Load Configuration (.s3db SQLite), Exit.</li>
+<li><strong>Option:</strong> Weather Services, Psychometric Calculator, Export Data, Trash Box, Grid View, Excel Export, Heat Map, Historical Plot.</li>
+<li><strong>Help.</strong></li>
+<li><strong>Right-click on chart:</strong> the context menu <code>CMSinsertNode</code>.</li>
+<li><strong>Lock icon:</strong> locked = Real Time (editing off), unlocked = Edit.</li>
+</ul>
+<p><img alt="Live File and Option menus" src="annotated/A09_live_file_option_menus.png" /></p>
+<p><img alt="Live main window annotated" src="annotated/A01_live_main_annotated.png" /></p>
+<hr />
+<h2>2. What the tool can do today vs what Maurice wants</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Today (source + manual + live)</th>
+<th>Maurice's requirement</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chart background</td>
+<td>SI chart: DBT 0-50 °C on X, humidity ratio 0-30 g/kg on Y (axis says "unitless"). Shows RH, wet-bulb, enthalpy and specific-volume lines, plus the comfort zone.</td>
+<td>Same, plus °F option</td>
+<td>Works (SI only)</td>
+</tr>
+<tr>
+<td>Nodes (points)</td>
+<td>Add via right-click &gt; Quick Node Insert / Insert Node. Name, colour, size. Temp and humidity source can be Manual, Web (weather) or Device (T3000 BACnet).</td>
+<td>Add points</td>
+<td>Exists (manual). Could not exercise live: menu greyed</td>
+</tr>
+<tr>
+<td>Delete node</td>
+<td>Right-click node &gt; Delete Node. Removes the node and its lines from the DB.</td>
+<td>Subtract points</td>
+<td>Exists (manual/source). Not exercised live</td>
+</tr>
+<tr>
+<td>Move node</td>
+<td>Click node, move, click to drop. Shift = horizontal only (constant humidity ratio). Alt = vertical only (constant DBT).</td>
+<td>Move points</td>
+<td>Exists (manual/source). Not exercised live</td>
+</tr>
+<tr>
+<td>Process lines</td>
+<td>Straight lines between consecutive nodes. Disconnect Line / reconnect to another node. Line name, colour, thickness, Show Name.</td>
+<td>Process lines incl. cooling curve</td>
+<td>Straight lines only. <strong>No curves</strong></td>
+</tr>
+<tr>
+<td>Mixed air</td>
+<td>Right-click line &gt; Add Mix Node. Places a Mix node on the line, weighted by the two nodes' Air Flow values.</td>
+<td>MA point from OA/RA ratio</td>
+<td>Partial: manual placement, no OA-damper link</td>
+</tr>
+<tr>
+<td>OA / MA / RA roles</td>
+<td>None. Nodes are named Node1, Node2, Mix1… and the user renames them.</td>
+<td>Labelled OA, MA, RA</td>
+<td><strong>Missing</strong> (naming only)</td>
+</tr>
+<tr>
+<td>Annotations</td>
+<td>Hover tooltip on a node (source, name). Optional node/line name label.</td>
+<td>Free annotations</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>Titles</td>
+<td><code>lb_title_display</code> is set to "" in code (Form1_main.cs lines 530, 584, 809). No title control.</td>
+<td>Title per mode and per process step</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>HVAC modes</td>
+<td>No mode concept. "Mode" in the status bar only means Edit vs Real Time. No "free cool", "economizer" or "dehumid" in the psych source.</td>
+<td>Free cooling, cooling, dehumidification, heating, chosen from OA/IA + system state</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>Equipment cues</td>
+<td>None. No damper, compressor, reversing valve, reheat or equipment strings in the psych source.</td>
+<td>Damper %, compressor on/off, reversing valve, reheat/dehum</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>Heatmap</td>
+<td>Option &gt; Heat Map plots <strong>outdoor weather</strong> history (<code>tbl_historical_data</code>) as dots. Colour = temperature (green to red). Refuses if the chart has nodes ("Please chose a empty chart first!").</td>
+<td>Toggleable layer of where the <strong>system</strong> operated over time</td>
+<td><strong>Partial / wrong data</strong>: weather, not system; not an overlay; not density</td>
+</tr>
+<tr>
+<td>Energy per line</td>
+<td>Process Energy Calculation panel: volume/mass flow, enthalpy, total energy flow, heat change.</td>
+<td>n/a</td>
+<td>Exists (manual)</td>
+</tr>
+<tr>
+<td>Units</td>
+<td>Main chart SI only (manual: "Currently we have only SI unit"). The Psychometric Calculator has an Imperial radio (°F, Btu/lb).</td>
+<td>Reference chart is in °F</td>
+<td>Gap for the main chart</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>3. Target vs today: ASHRAE HVAC process (OA / MA / RA / cooling curve)</h2>
+<p><img alt="ASHRAE process mock-up" src="annotated/A03_target_ashrae_process_mockup.png" /></p>
+<p>The reference chart shows four things:
+- Labelled <strong>Outdoor Air</strong>, <strong>Mixed Air</strong> and <strong>Return Air</strong> points.
+- The OA-RA mixing line, with MA placed by airflow ratio.
+- A curved <strong>cooling + dehumidification</strong> path from MA to the coil leaving condition.
+- Markers 1/2/3.</p>
+<p>Today's tool can only draw straight lines between user-placed nodes. Nothing names a node as OA, MA or RA, and MA is only available through the manual "Add Mix Node" weighted by node Air Flow.</p>
+<p>Sample values at 101.325 kPa, 25% outdoor air:</p>
+<table>
+<thead>
+<tr>
+<th>Point</th>
+<th>DBT °C</th>
+<th>RH %</th>
+<th>Humidity ratio g/kg</th>
+<th>Enthalpy kJ/kg</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OA</td>
+<td>35.0</td>
+<td>60</td>
+<td>21.4</td>
+<td>90.1</td>
+</tr>
+<tr>
+<td>RA</td>
+<td>24.0</td>
+<td>50</td>
+<td>9.28</td>
+<td>47.8</td>
+</tr>
+<tr>
+<td>MA (25% OA)</td>
+<td>26.75</td>
+<td>n/a</td>
+<td>12.31</td>
+<td>58.3</td>
+</tr>
+<tr>
+<td>SA / coil leaving</td>
+<td>13.0</td>
+<td>90</td>
+<td>8.37</td>
+<td>34.2</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>4. Editing the chart: add / subtract / move / annotations / titles</h2>
+<p><img alt="Edit interactions" src="annotated/A08_edit_interactions.png" /></p>
+<p><img alt="Right-click menu manual vs live" src="annotated/A07_rightclick_manual_vs_live.png" /></p>
+<p><img alt="Node move" src="annotated/A11_manual_node_move.png" /></p>
+<p><img alt="Grid view" src="annotated/A10_manual_grid_view.png" /></p>
+<p><strong>How to guide the system today (from the manual):</strong>
+1. Click the lock icon so it is unlocked (Edit mode).
+2. In the Air Handler panel, double-click the blank row, type a name, and press Enter. This creates a chart (one per air handler).
+3. <strong>Add:</strong> right-click the chart &gt; <strong>Quick Node Insert</strong>. Or use <strong>Insert Node</strong> to enter values.
+4. <strong>Move:</strong> click a node, move the mouse, click to drop. Hold <strong>Shift</strong> to move horizontally only, or <strong>Alt</strong> to move vertically only.
+5. <strong>Subtract:</strong> right-click a node &gt; <strong>Delete Node</strong>.
+6. <strong>Reconnect lines:</strong> right-click a line &gt; <strong>Disconnect Line From</strong> &gt; pick the node &gt; click the new node.
+7. <strong>Mix:</strong> right-click a line &gt; <strong>Add Mix Node</strong>.
+8. <strong>Edit values:</strong> right-click &gt; <strong>Edit Node</strong> opens the Edit Node Line grid (sources, values, air flow, line colour and thickness, Show Name).</p>
+<p><strong>Live observation:</strong> the right-click menu showed only three greyed items (Insert Node, Clear Chart, Edit Node). The status bar stayed on "Real Time Mode" even after clicking the lock icon. This may be a Wine limitation. It needs a check on a real Windows install before calling it a bug.</p>
+<hr />
+<h2>5. HVAC modes: free cooling, cooling, dehumidification, heating</h2>
+<p><img alt="HVAC modes mock-up" src="annotated/A04_hvac_modes_mockup.png" /></p>
+<p>The tool cannot switch or auto-select modes today, from OA/IA conditions or system state. Each mode needs:
+- a mode title
+- its own process shape
+- OA/MA/RA/SA points
+- equipment state</p>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Expected chart behaviour</th>
+<th>Today</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Free cooling (economizer)</td>
+<td>OA cool and dry. OA damper goes to 100%, SA ≈ OA, compressor OFF. Show OA → SA only.</td>
+<td>Missing</td>
+</tr>
+<tr>
+<td>Cooling (mechanical)</td>
+<td>OA + RA → MA (damper %), then cooling curve MA → SA. Compressor ON.</td>
+<td>Only manual straight lines / mix node</td>
+</tr>
+<tr>
+<td>Dehumidification</td>
+<td>Cooling curve to a cold coil leaving point, then horizontal sensible reheat to SA. Reheat ON.</td>
+<td>Missing</td>
+</tr>
+<tr>
+<td>Heating</td>
+<td>Horizontal sensible heating (constant humidity ratio) from MA to SA, or heat-pump reversing valve = HEAT.</td>
+<td>Missing (Shift-drag gives a horizontal move, but there is no heating process or label)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>6. Equipment / system-state cues</h2>
+<p><img alt="Equipment cues mock-up" src="annotated/A05_equipment_cues_mockup.png" /></p>
+<p>The psych tool shows no equipment state today. A wanted "Equipment state" panel next to the chart would show:
+- OA damper position (%)
+- compressor ON/OFF
+- reversing valve HEAT/COOL
+- reheat ON/OFF
+- dehumidify ON/OFF</p>
+<p>These would come from T3000 points (BACnet/Modbus), read-only.</p>
+<hr />
+<h2>7. Toggleable operating-history heatmap</h2>
+<p><img alt="Heatmap mock-up" src="annotated/A06_heatmap_mockup.png" /></p>
+<p>Today, Option &gt; Heat Map:
+- plots <strong>outdoor weather</strong> history for a date range (<code>tbl_historical_data</code>, fed by OpenWeatherMap)
+- draws fixed-size dots coloured by temperature
+- opens only on an <strong>empty</strong> chart</p>
+<p>Wanted: a toggle on the chart that overlays a <strong>density</strong> layer of where the <strong>system</strong> (SA / room / AHU points) operated over a chosen time range, on top of the process lines.</p>
+<hr />
+<h2>8. Needs fixing (bugs / defects seen)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Item</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>F1</td>
+<td>Hover readout shows <strong>RH 121.9%, 277.9%, 419.6%</strong>, with DP above DBT (DP 26.0 °C vs DBT 3.8 °C). The RH formula in <code>chart1_MouseMove</code> (Form1_main.cs ~6330-6350) uses a lookup table of integer-rounded DBT for saturation pressure and gives no saturation check.</td>
+<td>Live shots A01/A02. Needs confirming on Windows</td>
+</tr>
+<tr>
+<td>F2</td>
+<td>Humidity-ratio axis labelled "(unitless)", but values are g/kg and tooltips say "Kg/Kg dryair".</td>
+<td>Live + designer <code>AxisY.Title = "Humidity Ratio (unitless)"</code></td>
+</tr>
+<tr>
+<td>F3</td>
+<td>Chart title label always blank (<code>lb_title_display.Text = ""</code>).</td>
+<td>Source</td>
+</tr>
+<tr>
+<td>F4</td>
+<td>Right-click edit menu greyed in the live Wine run. Status stayed "Real Time Mode".</td>
+<td>Live A07. Verify on Windows</td>
+</tr>
+<tr>
+<td>F5</td>
+<td>Heat Map blocked when nodes exist, so it cannot overlay a process.</td>
+<td>Source <code>heatMapToolStripMenuItem_Click</code></td>
+</tr>
+<tr>
+<td>F6</td>
+<td>Main chart has no °F / IP option, but the reference is °F.</td>
+<td>Manual + source</td>
+</tr>
+</tbody>
+</table>
+<p><img alt="RH bug" src="annotated/A02_live_rh_bug_annotated.png" /></p>
+<hr />
+<h2>9. Left to do (feature gaps)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Left to do</th>
+<th>Priority</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>OA / MA / RA / SA roles: tag nodes as OA, RA, MA, SA, with standard labels</td>
+<td>High</td>
+</tr>
+<tr>
+<td>L2</td>
+<td>Auto MA from OA damper % / airflow ratio, linked to the damper position</td>
+<td>High</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>Curved cooling + dehumidification process (coil curve) instead of a straight line</td>
+<td>High</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>HVAC mode selector + auto-detect: free cooling, cooling, dehumidification, heating (from OA/IA and system state)</td>
+<td>High</td>
+</tr>
+<tr>
+<td>L5</td>
+<td>Title per mode and per process step (editable)</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>L6</td>
+<td>Free-text annotations / callouts on points and lines</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>L7</td>
+<td>Equipment state panel: damper %, compressor, reversing valve, reheat, dehumidify (read-only from T3000)</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>L8</td>
+<td>Toggleable heatmap overlay of system operating history (density, time range)</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>L9</td>
+<td>°F / IP unit option on the main chart</td>
+<td>Low</td>
+</tr>
+<tr>
+<td>L10</td>
+<td>Fix hover RH/DP readout (F1), axis unit label (F2)</td>
+<td>High</td>
+</tr>
+<tr>
+<td>L11</td>
+<td>Re-run the smoke test on a native Windows install (MAURICE) to confirm the edit menu / lock behaviour</td>
+<td>High</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>10. Test checklist (numbered, with sample inputs and pass/fail)</h2>
+<p>All values assume 101.325 kPa and SI units unless the °F option is added.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Test</th>
+<th>Steps / inputs</th>
+<th>Expected</th>
+<th>Pass/Fail rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Open chart</td>
+<td>T3000 &gt; Tools &gt; Psychrometry</td>
+<td>Psychrometric Chart window opens, chart drawn for current building pressure</td>
+<td>Pass if window opens and pressure shown</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Edit mode</td>
+<td>Click lock icon</td>
+<td>Icon unlocks, status Mode = Edit Mode, right-click menu enabled</td>
+<td>Pass if menu items enabled</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Add points</td>
+<td>Right-click &gt; Quick Node Insert ×3</td>
+<td>Node1, Node2, Node3 added, straight lines between consecutive nodes</td>
+<td>Pass if 3 nodes + 2 lines</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Enter values</td>
+<td>Edit Node grid: Node1 = OA 35 °C / 60% RH; Node2 = RA 24 °C / 50% RH</td>
+<td>Humidity ratio OA ≈ 21.4 g/kg, RA ≈ 9.3 g/kg</td>
+<td>Pass if within ±0.3 g/kg</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Move point</td>
+<td>Drag node; Shift-drag; Alt-drag</td>
+<td>Free move; Shift = horizontal only; Alt = vertical only</td>
+<td>Pass if constraints hold</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Subtract point</td>
+<td>Right-click node &gt; Delete Node</td>
+<td>Node and its lines removed</td>
+<td>Pass if gone and no orphan lines</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Mixed air</td>
+<td>Select OA-RA line &gt; Add Mix Node, air flows OA 250 / RA 750</td>
+<td>MA at 26.75 °C, ≈ 12.3 g/kg on the OA-RA line</td>
+<td>Pass if within ±0.3 °C / ±0.3 g/kg</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Cooling curve</td>
+<td>MA → SA (13 °C / 90% RH, ≈ 8.4 g/kg)</td>
+<td>Curved cooling + dehumidification path</td>
+<td><strong>Fail today</strong>: straight line only</td>
+</tr>
+<tr>
+<td>9</td>
+<td>OA/MA/RA labels</td>
+<td>Label nodes OA, MA, RA</td>
+<td>Labels shown on chart</td>
+<td>Partial: rename node only</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Annotations</td>
+<td>Add free text near a point</td>
+<td>Text callout stays attached</td>
+<td><strong>Fail today</strong>: missing</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Titles</td>
+<td>Set title "Cooling mode – Step 2: MA → SA"</td>
+<td>Title shown at top of chart</td>
+<td><strong>Fail today</strong>: title blank</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Free cooling mode</td>
+<td>OA 18 °C dry, RA 25 °C, system in economizer</td>
+<td>Mode = Free cooling, SA ≈ OA, OA damper 100%, compressor OFF</td>
+<td><strong>Fail today</strong>: missing</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Cooling mode</td>
+<td>OA 35/60%, RA 24/50%, compressor ON</td>
+<td>Mode = Cooling, MA + cooling curve</td>
+<td><strong>Fail today</strong>: missing</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Dehumidification</td>
+<td>Coil leaving 11 °C / 95% (≈ 7.7 g/kg), reheat to 20 °C</td>
+<td>Curve to coil, horizontal reheat to SA</td>
+<td><strong>Fail today</strong>: missing</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Heating</td>
+<td>Winter OA 0 °C / 80%, SA 32 °C</td>
+<td>Horizontal sensible heating line, reversing valve HEAT</td>
+<td><strong>Fail today</strong>: missing</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Equipment cues</td>
+<td>Read damper / compressor / reversing valve / reheat from T3000 (read-only)</td>
+<td>Panel shows live states</td>
+<td><strong>Fail today</strong>: missing</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Heatmap toggle</td>
+<td>Toggle heatmap, choose a time range</td>
+<td>Density overlay of system operating points on top of process</td>
+<td><strong>Fail today</strong>: weather dots, empty chart only</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Hover readout</td>
+<td>Hover inside chart at several points</td>
+<td>RH ≤ 100%, DP ≤ DBT</td>
+<td><strong>Fail (live)</strong>: RH 121.9-419.6%</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Units</td>
+<td>Switch to °F</td>
+<td>Axis in °F</td>
+<td><strong>Fail today</strong>: SI only</td>
+</tr>
+<tr>
+<td>20</td>
+<td>Save/Load</td>
+<td>File &gt; Save Configuration / Load Configuration</td>
+<td>Nodes/lines restored</td>
+<td>Not tested</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>11. Smoke test result</h2>
+<ul>
+<li><strong>Live on a native Windows PC:</strong> blocked. All MAURICE ids are offline, and the CCTV PC has no T3000/psych exe on C:.</li>
+<li><strong>Box run (Wine + Wine Mono) of the shipped exe:</strong></li>
+<li>The chart opens and draws: SI, DBT 0-50 °C, humidity ratio 0-30, pressure 101.28 kPa.</li>
+<li>File and Option menus open.</li>
+<li>The right-click menu shows 3 greyed items.</li>
+<li>The hover RH readout is wrong (see F1).</li>
+<li>No nodes were added, because the edit menu was disabled. No device was contacted (Device Status: disconnected).</li>
+<li>Screenshots are in <code>/workspace/t3000-psych/shots/</code> and <code>/workspace/t3000-psych/annotated/</code>.</li>
+</ul>
+<h2>12. Files</h2>
+<ul>
+<li><code>/workspace/t3000-psych/FINDINGS.md</code> (this report)</li>
+<li><code>/workspace/t3000-psych/annotated/A00…A12_*.png</code> (annotated figures and mock-ups)</li>
+<li><code>/workspace/t3000-psych/shots/live_*.png</code> (raw live screenshots from the Wine run)</li>
+<li><code>/workspace/t3000-psych/img/manual_page_*.png</code> (manual pages)</li>
+</ul></body></html>
