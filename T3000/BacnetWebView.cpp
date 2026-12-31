@@ -79,7 +79,21 @@ enum WEBVIEW_MESSAGE_TYPE
 	UPDATE_WEBVIEW_LIST = 16,
 	GET_WEBVIEW_LIST = 17,
 	// WEBVIEW button: the web UI (WIN11 icon) asks for the desktop app back.
-	BACK_TO_DESKTOP = 18
+	BACK_TO_DESKTOP = 18,
+
+	// Help & Report - design/t3000-help-and-report.md
+	REPORT_CONTEXT = 19,
+	REPORT_LOGS = 20,
+	REPORT_CAPTURE = 21,
+	REPORT_CLIPBOARD = 22,
+
+	// Brand/settings for the web UI, read once at boot (see the APP_CONFIG case).
+	APP_CONFIG = 23,
+
+	// Control Basic source for the Programs drawer: the native editor's disassembler and compiler
+	// (BacNetProgram_transplant.cpp), reached from the web so the page never knows the byte code.
+	PROGRAM_READ = 24,
+	PROGRAM_WRITE = 25
 };
 
 #define READ_INPUT_VARIABLE  0
@@ -650,6 +664,31 @@ HRESULT BacnetWebViewAppWindow::OnCreateCoreWebView2ControllerCompleted(
 	m_webView->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(this, &BacnetWebViewAppWindow::WebMessageReceived).Get(), &token);
 	/* END Resgister the listner for message handling */
 
+	/* Links that leave the app - the documentation site, the forum, GitHub - open in the user's own
+	   browser: a popup inside the host would have no address bar and no way back. Anything still
+	   pointing at this machine keeps the default behaviour, because it is part of the local web UI. */
+	EventRegistrationToken newWindowToken;
+	m_webView->add_NewWindowRequested(
+		Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+			[this](ICoreWebView2* sender, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT
+			{
+				wil::unique_cotaskmem_string uri;
+				if (FAILED(args->get_Uri(&uri)) || uri.get() == nullptr)
+				{
+					return S_OK;
+				}
+				const std::wstring url(uri.get());
+				const bool isWebUrl = url.compare(0, 7, L"http://") == 0 || url.compare(0, 8, L"https://") == 0;
+				const bool isLocal = url.find(L"localhost") != std::wstring::npos
+					|| url.find(L"127.0.0.1") != std::wstring::npos;
+				if (isWebUrl && !isLocal)
+				{
+					::ShellExecuteW(m_mainWindow, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+					args->put_Handled(TRUE);
+				}
+				return S_OK;
+			}).Get(), &newWindowToken);
+
 	// Add navigation completion handler for hard refresh (Ctrl+F5 equivalent)
 	EventRegistrationToken navigationCompletedToken;
 	m_webView->add_NavigationCompleted(
@@ -863,6 +902,525 @@ void WriteHandleWebViewMsgLog(const CString& messageType, const CString& outmsg,
 
 #include <mutex>
 std::mutex handleWebViewMsgMutex;
+
+/* `HandleWebViewMsg` is a free function, so it cannot ask the window class for its handle. The window
+   that is running the page records itself here before dispatching, which is what lets the screenshot
+   handler step that window out of the picture. */
+static HWND s_webViewHostWindow = NULL;
+
+/* The picture taken *before* the report window opened (see ReportCaptureAppWindow). REPORT_CONTEXT
+   hands it to the page, which is why the report starts with a screenshot already attached. */
+static CString s_pendingReportShotPath;
+
+#include "RuntimeLog.h"
+#include <vector>
+
+/* ======================= Help & Report =======================
+ * The Support page in the web UI (:9103/#/report) asks for the facts only this
+ * process has: the window's pixels, the runtime log, the build. Four messages.
+ * Design: design/t3000-help-and-report.md
+ * =========================================================== */
+static bool ReportEncoderClsid(const WCHAR* mime, CLSID& clsid)
+{
+	UINT num = 0, size = 0;
+	if (Gdiplus::GetImageEncodersSize(&num, &size) != Gdiplus::Ok || size == 0) { return false; }
+	std::vector<BYTE> buf(size);
+	Gdiplus::ImageCodecInfo* codecs = (Gdiplus::ImageCodecInfo*)&buf[0];
+	if (Gdiplus::GetImageEncoders(num, size, codecs) != Gdiplus::Ok) { return false; }
+	for (UINT i = 0; i < num; i++)
+	{
+		if (CString(codecs[i].MimeType).CompareNoCase(mime) == 0) { clsid = codecs[i].Clsid; return true; }
+	}
+	return false;
+}
+
+static CString ReportExeVersion()
+{
+	TCHAR path[MAX_PATH] = { 0 };
+	::GetModuleFileName(NULL, path, MAX_PATH);
+	DWORD handle = 0;
+	const DWORD size = ::GetFileVersionInfoSize(path, &handle);
+	if (size == 0) { return CString(_T("unknown")); }
+	std::vector<BYTE> buf(size);
+	if (!::GetFileVersionInfo(path, 0, size, &buf[0])) { return CString(_T("unknown")); }
+	VS_FIXEDFILEINFO* info = NULL;
+	UINT len = 0;
+	if (::VerQueryValue(&buf[0], _T("\\"), (LPVOID*)&info, &len) && info != NULL)
+	{
+		CString v;
+		v.Format(_T("%u.%u.%u.%u"),
+			(unsigned)HIWORD(info->dwFileVersionMS), (unsigned)LOWORD(info->dwFileVersionMS),
+			(unsigned)HIWORD(info->dwFileVersionLS), (unsigned)LOWORD(info->dwFileVersionLS));
+		return v;
+	}
+	return CString(_T("unknown"));
+}
+
+static CString ReportWindowsVersion()
+{
+	typedef LONG(WINAPI* RtlGetVersionProc)(OSVERSIONINFOW*);
+	CString text(_T("unknown"));
+	const HMODULE ntdll = ::GetModuleHandle(_T("ntdll.dll"));
+	if (ntdll == NULL) { return text; }
+	const RtlGetVersionProc rtlGetVersion = (RtlGetVersionProc)::GetProcAddress(ntdll, "RtlGetVersion");
+	if (rtlGetVersion == NULL) { return text; }
+	OSVERSIONINFOW osvi;
+	::ZeroMemory(&osvi, sizeof(osvi));
+	osvi.dwOSVersionInfoSize = sizeof(osvi);
+	if (rtlGetVersion(&osvi) == 0)
+	{
+		text.Format(_T("%u.%u build %u"),
+			(unsigned)osvi.dwMajorVersion, (unsigned)osvi.dwMinorVersion, (unsigned)osvi.dwBuildNumber);
+	}
+	return text;
+}
+
+static CString ReportFolder()
+{
+	TCHAR path[MAX_PATH] = { 0 };
+	::GetModuleFileName(NULL, path, MAX_PATH);
+	CString folder(path);
+	const int slash = folder.ReverseFind(_T('\\'));
+	if (slash < 0) { return CString(_T(".")); }
+	/* Report bundles and captures live with the rest of the WebView runtime data, under
+	   ResourceFile\webview\t3web\reports — the folder the Rust API writes to as well
+	   (get_t3000_reports_path()) — instead of a stray `reports` folder in the install root. */
+	folder = folder.Left(slash + 1) + _T("ResourceFile\\webview\\t3web\\reports");
+	::SHCreateDirectoryEx(NULL, folder, NULL);
+	return folder;
+}
+
+/* `PrintWindow` reports success while painting nothing when the window is covered or minimised, and the
+   result is then a flat rectangle. Sample a grid of pixels before trusting it. */
+static bool ReportBitmapIsBlank(HDC hdc, int width, int height)
+{
+	if (width <= 0 || height <= 0)
+	{
+		return true;
+	}
+	const int stepX = (width > 20) ? (width / 10) : 1;
+	const int stepY = (height > 20) ? (height / 10) : 1;
+	for (int y = stepY / 2; y < height; y += stepY)
+	{
+		for (int x = stepX / 2; x < width; x += stepX)
+		{
+			const COLORREF pixel = ::GetPixel(hdc, x, y);
+			if (pixel != CLR_INVALID && pixel != RGB(0, 0, 0) && pixel != RGB(255, 255, 255))
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/* A window's rectangle including its invisible resize border, so a picture of it lines up with what is
+   on screen. */
+static bool ReportWindowScreenRect(HWND hWnd, RECT& rc)
+{
+	typedef HRESULT(WINAPI* DwmGetWindowAttributeProc)(HWND, DWORD, PVOID, DWORD);
+	const DwmGetWindowAttributeProc dwmGet = (DwmGetWindowAttributeProc)::GetProcAddress(
+		::GetModuleHandle(_T("dwmapi.dll")), "DwmGetWindowAttribute");
+	if (dwmGet == NULL || FAILED(dwmGet(hWnd, 9 /*DWMWA_EXTENDED_FRAME_BOUNDS*/, &rc, sizeof(rc))))
+	{
+		if (::GetWindowRect(hWnd, &rc) == FALSE)
+		{
+			return false;
+		}
+	}
+	return (rc.right > rc.left) && (rc.bottom > rc.top);
+}
+
+struct ReportPaintTarget
+{
+	HWND hwnd;
+	RECT rect;
+};
+
+struct ReportPaintQuery
+{
+	DWORD pid;
+	HWND skip;
+	RECT clip;
+	std::vector<ReportPaintTarget>* targets;
+};
+
+static BOOL CALLBACK ReportCollectPaintTarget(HWND hWnd, LPARAM lParam)
+{
+	ReportPaintQuery* query = (ReportPaintQuery*)lParam;
+	if (hWnd == query->skip || ::IsWindowVisible(hWnd) == FALSE || ::IsIconic(hWnd) != FALSE)
+	{
+		return TRUE;
+	}
+	DWORD pid = 0;
+	::GetWindowThreadProcessId(hWnd, &pid);
+	if (pid != query->pid)
+	{
+		return TRUE;
+	}
+	RECT rect = { 0 };
+	if (!ReportWindowScreenRect(hWnd, rect))
+	{
+		return TRUE;
+	}
+	RECT overlap = { 0 };
+	if (::IntersectRect(&overlap, &rect, &query->clip) == FALSE)
+	{
+		return TRUE;
+	}
+	ReportPaintTarget target;
+	target.hwnd = hWnd;
+	target.rect = rect;
+	query->targets->push_back(target);
+	return TRUE;
+}
+
+/* Paint one window onto the picture where it sits on screen. False when it has nothing to draw - it is
+   covered, or it never handled WM_PRINT - so the caller can skip it rather than punch a blank hole. */
+static bool ReportPaintWindowOn(HDC hdc, const ReportPaintTarget& target, const RECT& canvas)
+{
+	const int width = target.rect.right - target.rect.left;
+	const int height = target.rect.bottom - target.rect.top;
+	HDC windowDC = ::CreateCompatibleDC(hdc);
+	if (windowDC == NULL) { return false; }
+	HBITMAP windowBmp = ::CreateCompatibleBitmap(hdc, width, height);
+	if (windowBmp == NULL)
+	{
+		::DeleteDC(windowDC);
+		return false;
+	}
+	HGDIOBJ oldBitmap = ::SelectObject(windowDC, windowBmp);
+
+	const bool painted = (::PrintWindow(target.hwnd, windowDC, 2) != FALSE)
+		&& !ReportBitmapIsBlank(windowDC, width, height);
+	if (painted)
+	{
+		::BitBlt(hdc, target.rect.left - canvas.left, target.rect.top - canvas.top,
+			width, height, windowDC, 0, 0, SRCCOPY);
+	}
+
+	::SelectObject(windowDC, oldBitmap);
+	::DeleteObject(windowBmp);
+	::DeleteDC(windowDC);
+	return painted;
+}
+
+/* The frame on its own is not the screen: T3000 keeps views like INPUT in their own popup window
+   owned by the frame, so painting only the frame loses them. Paint every visible window of this
+   process that overlaps the frame, in z-order, at the place it occupies - the app is still in front
+   when the menu takes the shot, and `PrintWindow` renders covered windows too, so nothing has to be
+   hidden. */
+static bool ReportPaintAppWindows(HDC hdc, HWND frame, const RECT& canvas, int width, int height)
+{
+	DWORD pid = 0;
+	::GetWindowThreadProcessId(frame, &pid);
+
+	std::vector<ReportPaintTarget> targets;
+	ReportPaintQuery query;
+	query.pid = pid;
+	query.skip = s_webViewHostWindow;
+	query.clip = canvas;
+	query.targets = &targets;
+	::EnumWindows(ReportCollectPaintTarget, (LPARAM)&query);
+
+	/* EnumWindows walks from the front of the z-order back, so paint the other way round and the
+	   windows that are in front end up in front. */
+	bool painted = false;
+	bool missing = false;
+	for (size_t i = targets.size(); i > 0; i--)
+	{
+		const ReportPaintTarget& target = targets[i - 1];
+		if (ReportPaintWindowOn(hdc, target, canvas))
+		{
+			painted = true;
+			continue;
+		}
+		RECT overlap = { 0 };
+		if (::IntersectRect(&overlap, &target.rect, &canvas) != FALSE
+			&& (overlap.right - overlap.left) >= 32 && (overlap.bottom - overlap.top) >= 32)
+		{
+			/* A pane that did not paint would leave a hole in the picture. Thin helper strips do not
+			   handle WM_PRINT and are not worth stepping a window aside for. */
+			missing = true;
+		}
+	}
+	return painted && !missing && !ReportBitmapIsBlank(hdc, width, height);
+}
+
+/* True when the frame itself is the window in front, i.e. a copy of the screen really does show the
+   app. A menu popup does not count - the picture would contain the open menu. */
+static bool ReportFrameIsInFront(HWND frame)
+{
+	/* The report window covers the app, so a copy of the screen would photograph that window instead.
+	   The caller hides it before asking for a screen copy, so this only rules out the covered case. */
+	if (::IsWindow(s_webViewHostWindow) != FALSE && ::IsWindowVisible(s_webViewHostWindow) != FALSE)
+	{
+		return false;
+	}
+	const HWND foreground = ::GetForegroundWindow();
+	if (foreground == NULL)
+	{
+		return false;
+	}
+	if (foreground == frame)
+	{
+		return true;
+	}
+	TCHAR cls[64] = { 0 };
+	if (::GetClassName(foreground, cls, _countof(cls)) != 0 && _tcscmp(cls, _T("#32768")) == 0)
+	{
+		return false;
+	}
+	return ::GetWindow(foreground, GW_OWNER) == frame;
+}
+
+/* `allowScreenCopy`: when the picture cannot be assembled (the window is minimised, or a pane refused
+   to paint) fall back to copying the desktop. Only worth doing when the app is actually in front -
+   otherwise the copy just shows whatever covers it; the caller hides its own window first. */
+static bool ReportCapturePng(HWND hWnd, bool wholeWindow, bool allowScreenCopy, CString& outPath, int& outW, int& outH)
+{
+	if (!::IsWindow(hWnd)) { return false; }
+
+	RECT rc = { 0 };
+	if (wholeWindow)
+	{
+		if (!ReportWindowScreenRect(hWnd, rc)) { return false; }
+	}
+	else
+	{
+		::GetClientRect(hWnd, &rc);
+		POINT origin = { 0, 0 };
+		::ClientToScreen(hWnd, &origin);
+		::OffsetRect(&rc, origin.x, origin.y);
+	}
+
+	outW = rc.right - rc.left;
+	outH = rc.bottom - rc.top;
+	if (outW <= 0 || outH <= 0) { return false; }
+
+	HDC hScreen = ::GetDC(NULL);
+	HDC hMem = ::CreateCompatibleDC(hScreen);
+	HBITMAP hBmp = ::CreateCompatibleBitmap(hScreen, outW, outH);
+	HGDIOBJ hOld = ::SelectObject(hMem, hBmp);
+
+	/* The screen is the exact picture whenever the app is the window in front - every pane, including
+	   the ones that live in their own popup window - and copying it needs nothing hidden. Only when
+	   something else is in front do we have to rebuild the picture window by window. */
+	bool painted = false;
+	if (ReportFrameIsInFront(hWnd))
+	{
+		::BitBlt(hMem, 0, 0, outW, outH, hScreen, rc.left, rc.top, SRCCOPY | CAPTUREBLT);
+		painted = !ReportBitmapIsBlank(hMem, outW, outH);
+	}
+	if (!painted)
+	{
+		painted = ReportPaintAppWindows(hMem, hWnd, rc, outW, outH);
+	}
+	if (!painted)
+	{
+		if (!allowScreenCopy)
+		{
+			// Nothing was rendered and a screen copy is not trustworthy: report failure, write no file.
+			::SelectObject(hMem, hOld);
+			::DeleteObject(hBmp);
+			::DeleteDC(hMem);
+			::ReleaseDC(NULL, hScreen);
+			return false;
+		}
+		::BitBlt(hMem, 0, 0, outW, outH, hScreen, rc.left, rc.top, SRCCOPY | CAPTUREBLT);
+	}
+
+	Gdiplus::Bitmap bmp(hBmp, NULL);
+	::SelectObject(hMem, hOld);
+	::DeleteObject(hBmp);
+	::DeleteDC(hMem);
+	::ReleaseDC(NULL, hScreen);
+
+	CLSID pngClsid;
+	if (!ReportEncoderClsid(L"image/png", pngClsid)) { return false; }
+
+	SYSTEMTIME st;
+	::GetLocalTime(&st);
+	outPath.Format(_T("%s\\screen-%04u%02u%02u-%02u%02u%02u.png"), (LPCTSTR)ReportFolder(),
+		(unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
+		(unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond);
+
+	return bmp.Save((LPCWSTR)outPath, &pngClsid, NULL) == Gdiplus::Ok;
+}
+
+/* Capture the application window for the report flow. A plain free function (like HandleWebViewMsg) so
+   the menu can grab the window *before* the report window opens: nothing is covered yet, so the first
+   screenshot needs no hiding and shows no flicker. */
+bool ReportCaptureAppWindow(CString& outPath, int& outWidth, int& outHeight)
+{
+	CMainFrame* pFrame = (CMainFrame*)(AfxGetApp()->m_pMainWnd);
+	if (pFrame == NULL || pFrame->GetSafeHwnd() == NULL)
+	{
+		return false;
+	}
+	HWND appWindow = pFrame->GetSafeHwnd();
+	if (::IsIconic(appWindow) != FALSE)
+	{
+		::ShowWindow(appWindow, SW_RESTORE);
+		::UpdateWindow(appWindow);
+	}
+	/* The menu that started this command has just closed; give the frame a moment to repaint what it
+	   covered so the copy of the screen does not contain the menu. Nothing is hidden and the delay is
+	   too short to see. */
+	::UpdateWindow(appWindow);
+	::Sleep(30);
+
+	const bool captured = ReportCapturePng(appWindow, true, false, outPath, outWidth, outHeight);
+	s_pendingReportShotPath = captured ? outPath : CString();
+	return captured;
+}
+
+/* Called once the report window has closed: the picture stays on disk for the report bundle, but a
+   later, unrelated visit to the report page must not inherit it. */
+void ReportClearPendingShot()
+{
+	s_pendingReportShotPath.Empty();
+}
+
+/* A `data:` URL for a PNG already on disk, so the page can show the thumbnail straight from the host
+   response - no second HTTP request, and nothing that can fail because a path is not reachable from
+   the browser. Empty when the file cannot be read. */
+static CString ReportFileAsDataUrl(const CString& filePath)
+{
+	static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+	CFile file;
+	if (!file.Open(filePath, CFile::modeRead | CFile::shareDenyNone))
+	{
+		return CString();
+	}
+	const ULONGLONG length = file.GetLength();
+	/* A captured window is a few hundred KB; the cap only guards against handing the page a file that
+	   was replaced by something large, which would bloat the message we post back. */
+	if (length == 0 || length > (8ull * 1024ull * 1024ull))
+	{
+		file.Close();
+		return CString();
+	}
+	std::vector<BYTE> bytes(static_cast<size_t>(length));
+	const UINT read = file.Read(bytes.data(), static_cast<UINT>(length));
+	file.Close();
+	bytes.resize(read);
+
+	std::string encoded;
+	encoded.reserve(((bytes.size() + 2) / 3) * 4);
+	for (size_t i = 0; i < bytes.size(); i += 3)
+	{
+		const unsigned int b0 = bytes[i];
+		const unsigned int b1 = (i + 1 < bytes.size()) ? bytes[i + 1] : 0;
+		const unsigned int b2 = (i + 2 < bytes.size()) ? bytes[i + 2] : 0;
+		const unsigned int triple = (b0 << 16) | (b1 << 8) | b2;
+
+		encoded.push_back(alphabet[(triple >> 18) & 0x3F]);
+		encoded.push_back(alphabet[(triple >> 12) & 0x3F]);
+		encoded.push_back((i + 1 < bytes.size()) ? alphabet[(triple >> 6) & 0x3F] : '=');
+		encoded.push_back((i + 2 < bytes.size()) ? alphabet[triple & 0x3F] : '=');
+	}
+
+	CString dataUrl(_T("data:image/png;base64,"));
+	dataUrl += CString(encoded.c_str());
+	return dataUrl;
+}
+
+/* The application icon as a `data:` URL. It is the icon resource built into this exe
+   (IDR_MAINFRAME), so a build made from a customer's AppConfig.props carries that build's icon
+   without any extra file. Empty when the resource cannot be read. */
+static CString ReportAppIconDataUrl()
+{
+	HICON hIcon = (HICON)::LoadImage(::GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON,
+		::GetSystemMetrics(SM_CXICON), ::GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+	if (hIcon == NULL)
+	{
+		return CString();
+	}
+
+	Gdiplus::Bitmap* pBmp = Gdiplus::Bitmap::FromHICON(hIcon);
+	::DestroyIcon(hIcon);
+	if (pBmp == NULL || pBmp->GetLastStatus() != Gdiplus::Ok)
+	{
+		delete pBmp;
+		return CString();
+	}
+
+	CString iconDataUrl;
+	CLSID pngClsid;
+	if (ReportEncoderClsid(L"image/png", pngClsid))
+	{
+		TCHAR tmpDir[MAX_PATH] = { 0 };
+		::GetTempPath(MAX_PATH, tmpDir);
+		CString tmpPath(tmpDir);
+		tmpPath += _T("t3000_app_icon.png");
+		if (pBmp->Save((LPCWSTR)tmpPath, &pngClsid, NULL) == Gdiplus::Ok)
+		{
+			iconDataUrl = ReportFileAsDataUrl(tmpPath);
+			::DeleteFile(tmpPath);
+		}
+	}
+	delete pBmp;
+	return iconDataUrl;
+}
+
+static bool ReportCopyPngToClipboard(const CString& pngPath)
+{
+	if (pngPath.IsEmpty()) { return false; }
+	Gdiplus::Bitmap bmp((LPCWSTR)pngPath);
+	if (bmp.GetLastStatus() != Gdiplus::Ok) { return false; }
+
+	HBITMAP hBmp = NULL;
+	if (bmp.GetHBITMAP(Gdiplus::Color(255, 255, 255, 255), &hBmp) != Gdiplus::Ok || hBmp == NULL) { return false; }
+
+	BITMAP bm = { 0 };
+	::GetObject(hBmp, sizeof(bm), &bm);
+
+	BITMAPINFOHEADER bih = { 0 };
+	bih.biSize = sizeof(BITMAPINFOHEADER);
+	bih.biWidth = bm.bmWidth;
+	bih.biHeight = bm.bmHeight;
+	bih.biPlanes = 1;
+	bih.biBitCount = 32;
+	bih.biCompression = BI_RGB;
+
+	const DWORD imageBytes = (DWORD)bm.bmWidth * 4 * (DWORD)bm.bmHeight;
+	HANDLE hMem = ::GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + imageBytes);
+	if (hMem == NULL) { ::DeleteObject(hBmp); return false; }
+
+	BYTE* dest = (BYTE*)::GlobalLock(hMem);
+	if (dest == NULL) { ::GlobalFree(hMem); ::DeleteObject(hBmp); return false; }
+
+	::CopyMemory(dest, &bih, sizeof(BITMAPINFOHEADER));
+	HDC hScreen = ::GetDC(NULL);
+	::GetDIBits(hScreen, hBmp, 0, (UINT)bm.bmHeight, dest + sizeof(BITMAPINFOHEADER),
+		(BITMAPINFO*)&bih, DIB_RGB_COLORS);
+	::ReleaseDC(NULL, hScreen);
+	::GlobalUnlock(hMem);
+	::DeleteObject(hBmp);
+
+	if (!::OpenClipboard(::GetActiveWindow())) { ::GlobalFree(hMem); return false; }
+	::EmptyClipboard();
+	const bool ok = ::SetClipboardData(CF_DIB, hMem) != NULL;
+	::CloseClipboard();
+	if (!ok) { ::GlobalFree(hMem); }
+	return ok;
+}
+
+/* The Control Basic compiler and disassembler (BacNetProgram_transplant.cpp) with the buffers the
+   native editor (BacnetProgramEdit.cpp) shares with them. The same externs that file makes. */
+extern char mycode[2000];
+extern char my_display[10240];
+extern int my_lengthcode;
+extern char editbuf[25000];
+extern char mesbuf[1024];
+extern int error;
+extern int renumvar;
+extern bool program_re_line_number;
+extern int Encode_Program();
+extern char* desassembler_program();
+
 void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 {
 	// 使用 std::lock_guard 来锁定互斥锁
@@ -2036,6 +2594,8 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["label"] = (char*)g_Program_data[npanel_id].at(prg_idx).label;
 							tempjson["data"]["device_data"][point_idx]["auto_manual"] = g_Program_data[npanel_id].at(prg_idx).auto_manual;
 							tempjson["data"]["device_data"][point_idx]["status"] = g_Program_data[npanel_id].at(prg_idx).on_off;
+							tempjson["data"]["device_data"][point_idx]["size"] = g_Program_data[npanel_id].at(prg_idx).bytes;
+							tempjson["data"]["device_data"][point_idx]["execution_time"] = g_Program_data[npanel_id].at(prg_idx).com_prg;
 							tempjson["data"]["device_data"][point_idx]["unused"] = g_Program_data[npanel_id].at(prg_idx).unused;
 							point_idx++;
 						}
@@ -2120,7 +2680,13 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["command"] = to_string(npanel_id) + "GRP" + to_string(grp_idx + 1);
 							tempjson["data"]["device_data"][point_idx]["description"] = (char*)g_screen_data[npanel_id].at(grp_idx).description;
 							tempjson["data"]["device_data"][point_idx]["label"] = (char*)g_screen_data[npanel_id].at(grp_idx).label;
-							tempjson["data"]["device_data"][point_idx]["count"] = g_screen_data[npanel_id].at(grp_idx).webview_element_count;
+							tempjson["data"]["device_data"][point_idx]["picture_file"] = (char*)g_screen_data[npanel_id].at(grp_idx).picture_file;
+							// The desktop screen grid (BacnetScreen.cpp, Fresh_Screen_List) shows the webview
+							// element count only on a json-flash device, the old count otherwise.
+							tempjson["data"]["device_data"][point_idx]["count"] =
+								(g_Device_Basic_Setting[npanel_id].reg.webview_json_flash == 2)
+								? g_screen_data[npanel_id].at(grp_idx).webview_element_count
+								: g_screen_data[npanel_id].at(grp_idx).old_type_element_count;
 							point_idx++;
 						}
 
@@ -2215,8 +2781,10 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["setpoint_panel"] = g_controller_data[npanel_id].at(pid_idx).setpoint.panel;
 							tempjson["data"]["device_data"][point_idx]["setpoint_type"] = g_controller_data[npanel_id].at(pid_idx).setpoint.point_type;
 							tempjson["data"]["device_data"][point_idx]["setpoint_number"] = g_controller_data[npanel_id].at(pid_idx).setpoint.number;
+							tempjson["data"]["device_data"][point_idx]["setpoint_value"] = g_controller_data[npanel_id].at(pid_idx).setpoint_value;
 							tempjson["data"]["device_data"][point_idx]["time_type"] = g_controller_data[npanel_id].at(pid_idx).repeats_per_min;
 							tempjson["data"]["device_data"][point_idx]["action"] = g_controller_data[npanel_id].at(pid_idx).action;
+							tempjson["data"]["device_data"][point_idx]["action_field"] = g_controller_data[npanel_id].at(pid_idx).action;
 							tempjson["data"]["device_data"][point_idx]["proportional"] = g_controller_data[npanel_id].at(pid_idx).proportional;
 							tempjson["data"]["device_data"][point_idx]["integral"] = g_controller_data[npanel_id].at(pid_idx).reset;
 							tempjson["data"]["device_data"][point_idx]["differential"] = g_controller_data[npanel_id].at(pid_idx).rate;
@@ -2313,10 +2881,118 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["state2"] = g_Weekly_data[npanel_id].at(sch_idx).override_2_value;
 							tempjson["data"]["device_data"][point_idx]["unused"] = g_Weekly_data[npanel_id].at(sch_idx).unused;
 
+							// Holiday selectors - override_1 / override_2 hold a holiday point (point_type == BAC_HOL + 1).
+							// holidayN is 1-based (0 = no holiday), holidayN_label is the text the SCHEDULE dialog shows.
+							int holiday_1 = 0;
+							int holiday_2 = 0;
+							char holiday_1_label[32] = { 0 };
+							char holiday_2_label[32] = { 0 };
+							if ((g_Weekly_data[npanel_id].at(sch_idx).override_1.point_type == BAC_HOL + 1) &&
+								(g_Weekly_data[npanel_id].at(sch_idx).override_1.number < BAC_HOLIDAY_COUNT))
+							{
+								holiday_1 = g_Weekly_data[npanel_id].at(sch_idx).override_1.number + 1;
+								WideCharToMultiByte(CP_ACP, 0, HolLable[holiday_1 - 1], -1, holiday_1_label, sizeof(holiday_1_label), NULL, NULL);
+							}
+							if ((g_Weekly_data[npanel_id].at(sch_idx).override_2.point_type == BAC_HOL + 1) &&
+								(g_Weekly_data[npanel_id].at(sch_idx).override_2.number < BAC_HOLIDAY_COUNT))
+							{
+								holiday_2 = g_Weekly_data[npanel_id].at(sch_idx).override_2.number + 1;
+								WideCharToMultiByte(CP_ACP, 0, HolLable[holiday_2 - 1], -1, holiday_2_label, sizeof(holiday_2_label), NULL, NULL);
+							}
+							tempjson["data"]["device_data"][point_idx]["holiday1"] = holiday_1;
+							tempjson["data"]["device_data"][point_idx]["holiday1_label"] = holiday_1_label;
+							tempjson["data"]["device_data"][point_idx]["holiday2"] = holiday_2;
+							tempjson["data"]["device_data"][point_idx]["holiday2_label"] = holiday_2_label;
+
+							// Weekly time table (desktop "Edit Schedule" dialog): 8 rows x 9 columns
+							// (Monday..Sunday, Holiday1, Holiday2) plus a per-cell flag
+							// (1 = ON time, 0 = OFF time, anything else = cell not used).
+							if (json.get("includeTimes", false).asBool() == true)
+							{
+								if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READTIMESCHEDULE_T3000,
+									(uint8_t)idx, (uint8_t)idx, WEEKLY_SCHEDULE_SIZE, 4) > 0)
+								{
+									GetPrivateDataSaveSPBlocking(entry_objectinstance, READ_SCHEDUAL_TIME_FLAG,
+										(uint8_t)idx, (uint8_t)idx, sizeof(Str_schedual_time_flag), 4);
+									for (int col = 0; col < 9; col++)
+									{
+										for (int row = 0; row < 8; row++)
+										{
+											tempjson["data"]["device_data"][point_idx]["time"][col][row]["hours"] = m_Schedual_Time_data.at(idx).Schedual_Day_Time[row][col].time_hours;
+											tempjson["data"]["device_data"][point_idx]["time"][col][row]["minutes"] = m_Schedual_Time_data.at(idx).Schedual_Day_Time[row][col].time_minutes;
+											tempjson["data"]["device_data"][point_idx]["time"][col][row]["flag"] = m_Schedual_time_flag.at(idx).Time_flag[row][col];
+										}
+									}
+								}
+							}
+
 							point_idx++;
 						}
 
 					} // for groups
+				}
+				break;
+			}
+
+			case ENUM_ARRAY:  // Arrays / Array name + size (16 records)
+			{
+				if (entry_index_end >= entry_index_start)
+				{
+					if ((int)m_Array_data.size() < BAC_ARRAY_ITEM_COUNT)
+						m_Array_data.resize(BAC_ARRAY_ITEM_COUNT);
+					// Per-panel cache for Action 16 writes, same shape as g_Annual_data.
+					if ((int)g_array_data.size() <= temp_panel_id)
+						g_array_data.resize(temp_panel_id + 1);
+					if ((int)g_array_data[temp_panel_id].size() < BAC_ARRAY_ITEM_COUNT)
+						g_array_data[temp_panel_id].resize(BAC_ARRAY_ITEM_COUNT);
+
+					for (int idx = entry_index_start; idx <= entry_index_end; idx++)
+					{
+						if (idx >= BAC_ARRAY_ITEM_COUNT)
+							break;
+
+						// READARRAY_T3000 has a single s_Array_data slot for blocking reads,
+						// so the records are read one at a time.
+						if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READARRAY_T3000,
+							(uint8_t)idx, (uint8_t)idx, sizeof(Str_array_point), 4) > 0)
+						{
+							memcpy(&g_array_data[temp_panel_id].at(idx), &s_Array_data, sizeof(Str_array_point));
+							Sleep(SEND_COMMAND_DELAY_TIME);
+						}
+						else
+						{
+							CString errorLog;
+							errorLog.Format(_T("ERROR: Read array failed index=%d"), idx);
+							WriteHandleWebViewMsgLog(_T("GET_WEBVIEW_LIST"), errorLog, 0);
+
+							if (msg_source == 0)
+								SetPaneString(BAC_SHOW_MISSION_RESULTS, errorLog);
+							WrapErrorMessage(builder, tempjson, outmsg, errorLog);
+							if ((debug_item_show == DEBUG_SHOW_MESSAGE_THREAD) || (debug_item_show == DEBUG_SHOW_ALL))
+							{
+								DFTrace(errorLog);
+							}
+							continue;
+						}
+
+						int npanel_id = temp_panel_id;
+						const Str_array_point& rec = g_array_data[npanel_id].at(idx);
+
+						char array_label[STR_ARRAY_NAME_LENGTH + 1];
+						memset(array_label, 0, sizeof(array_label));
+						memcpy_s(array_label, sizeof(array_label), rec.label, STR_ARRAY_NAME_LENGTH);
+						array_label[STR_ARRAY_NAME_LENGTH] = '\0';
+
+						tempjson["data"]["device_data"][point_idx]["pid"] = npanel_id;
+						tempjson["data"]["device_data"][point_idx]["type"] = "ARRAY";
+						tempjson["data"]["device_data"][point_idx]["index"] = idx;
+						tempjson["data"]["device_data"][point_idx]["id"] = "AR" + to_string(idx + 1);
+						tempjson["data"]["device_data"][point_idx]["command"] = to_string(npanel_id) + "AR" + to_string(idx + 1);
+						tempjson["data"]["device_data"][point_idx]["label"] = array_label;
+						tempjson["data"]["device_data"][point_idx]["array_size"] = (unsigned short)rec.array_size;
+
+						point_idx++;
+					}
 				}
 				break;
 			}
@@ -2403,9 +3079,313 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 							tempjson["data"]["device_data"][point_idx]["value"] = g_Annual_data[npanel_id].at(hol_idx).value;
 							tempjson["data"]["device_data"][point_idx]["unused"] = g_Annual_data[npanel_id].at(hol_idx).unused;
 
+							// Calendar date list of this holiday: a day-of-year bitmap of 46 bytes
+							// (bit n = day n+1 of a non-leap year), the same layout the desktop insert
+							// dialog edits.  Cached per panel in gp_DayState, like the other fields.
+							if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READANNUALSCHEDULE_T3000,
+								(uint8_t)hol_idx, (uint8_t)hol_idx, ANNUAL_CODE_SIZE, 4) > 0)
+							{
+								memcpy(gp_DayState[npanel_id][hol_idx], g_DayState[hol_idx], ANNUAL_CODE_SIZE);
+							}
+							for (int m = 0; m < ANNUAL_CODE_SIZE; m++)
+							{
+								tempjson["data"]["device_data"][point_idx]["data"][m] = gp_DayState[npanel_id][hol_idx][m];
+							}
+
 							point_idx++;
 						}
 
+					} // for groups
+				}
+				break;
+			}
+
+			case BAC_ALARMM:  // Alarm log / BACnet alarm monitoring (16 records)
+			{
+				if (entry_index_end >= entry_index_start)
+				{
+					// Calculate number of groups needed (round up)
+					int totalCount = entry_index_end - entry_index_start + 1;
+					int groupSize = BAC_READ_ALARMLOG_GROUP_NUMBER;  // 4
+					int read_alarm_group = (totalCount + groupSize - 1) / groupSize;
+
+					for (int i = 0; i < read_alarm_group; ++i)
+					{
+						int temp_start = entry_index_start + i * groupSize;
+						if (temp_start > entry_index_end) // Prevent overflow
+							break;
+
+						int temp_end = temp_start + groupSize - 1;
+						if (temp_end > entry_index_end)
+							temp_end = entry_index_end;
+
+						// Ensure not exceeding global max count
+						if (temp_start >= BAC_ALARMLOG_COUNT)
+							break;
+						if (temp_end >= BAC_ALARMLOG_COUNT)
+							temp_end = BAC_ALARMLOG_COUNT - 1;
+
+						// Blocking read for each group. READALARM_T3000 fills m_alarmlog_data.
+						if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READALARM_T3000,
+							(uint8_t)temp_start, (uint8_t)temp_end, sizeof(Alarm_point), 4) > 0)
+						{
+							if ((int)m_alarmlog_data.size() < BAC_ALARMLOG_COUNT)
+								m_alarmlog_data.resize(BAC_ALARMLOG_COUNT);
+							// Per-panel cache for Action 16 writes, same shape as g_Annual_data.
+							if ((int)g_alarmlog_data.size() <= temp_panel_id)
+								g_alarmlog_data.resize(temp_panel_id + 1);
+							if ((int)g_alarmlog_data[temp_panel_id].size() < BAC_ALARMLOG_COUNT)
+								g_alarmlog_data[temp_panel_id].resize(BAC_ALARMLOG_COUNT);
+
+							for (int idx = temp_start; idx <= temp_end; ++idx)
+							{
+								if (idx < BAC_ALARMLOG_COUNT)
+									memcpy(&g_alarmlog_data[temp_panel_id].at(idx), &m_alarmlog_data.at(idx), sizeof(Alarm_point));
+							}
+
+							Sleep(SEND_COMMAND_DELAY_TIME);
+						}
+						else
+						{
+							CString errorLog;
+							errorLog.Format(_T("ERROR: Read alarm failed start=%d, end=%d"),
+								temp_start, temp_end);
+							WriteHandleWebViewMsgLog(_T("GET_WEBVIEW_LIST"), errorLog, 0);
+
+							if (msg_source == 0)
+								SetPaneString(BAC_SHOW_MISSION_RESULTS, errorLog);
+							WrapErrorMessage(builder, tempjson, outmsg, errorLog);
+							if ((debug_item_show == DEBUG_SHOW_MESSAGE_THREAD) || (debug_item_show == DEBUG_SHOW_ALL))
+							{
+								DFTrace(errorLog);
+							}
+							continue;
+						}
+
+						int npanel_id = temp_panel_id;
+						for (int idx = temp_start; idx <= temp_end; idx++)
+						{
+							int alarm_idx = idx;
+							const Alarm_point& rec = g_alarmlog_data[npanel_id].at(alarm_idx);
+
+							char alarm_msg[ALARM_MESSAGE_SIZE + 1];
+							memset(alarm_msg, 0, sizeof(alarm_msg));
+							memcpy_s(alarm_msg, sizeof(alarm_msg), rec.alarm_message, ALARM_MESSAGE_SIZE);
+							alarm_msg[ALARM_MESSAGE_SIZE] = '\0';
+
+							tempjson["data"]["device_data"][point_idx]["pid"] = npanel_id;
+							tempjson["data"]["device_data"][point_idx]["type"] = "ALARM";
+							tempjson["data"]["device_data"][point_idx]["index"] = alarm_idx;
+							tempjson["data"]["device_data"][point_idx]["id"] = "ALM" + to_string(alarm_idx + 1);
+							tempjson["data"]["device_data"][point_idx]["command"] = to_string(npanel_id) + "ALM" + to_string(alarm_idx + 1);
+
+							tempjson["data"]["device_data"][point_idx]["alarm"] = rec.alarm;
+							tempjson["data"]["device_data"][point_idx]["panel"] = (unsigned char)rec.alarm_panel;
+							tempjson["data"]["device_data"][point_idx]["message"] = alarm_msg;
+							tempjson["data"]["device_data"][point_idx]["alarm_time"] = rec.alarm_time;
+							tempjson["data"]["device_data"][point_idx]["acknowledged"] = rec.acknowledged;
+							tempjson["data"]["device_data"][point_idx]["restored"] = rec.restored;
+							tempjson["data"]["device_data"][point_idx]["ddelete"] = rec.ddelete;
+							tempjson["data"]["device_data"][point_idx]["alarm_id"] = rec.alarm_id;
+							tempjson["data"]["device_data"][point_idx]["level"] = rec.level;
+							tempjson["data"]["device_data"][point_idx]["cond_type"] = rec.cond_type;
+							tempjson["data"]["device_data"][point_idx]["alarm_count"] = (int)rec.alarm_count;
+
+							point_idx++;
+						}
+					} // for groups
+				}
+				break;
+			}
+
+			// Entry type is the READ_REMOTE_POINT command id (40), same as READ_MISC (96)
+			// and READ_SETTING_COMMAND (98) — the Network Point window's record set has no
+			// Point_type_equate enumerator.
+			case READ_REMOTE_POINT:  // Network Points / remote points of sub-devices (128 records)
+			{
+				if (entry_index_end >= entry_index_start)
+				{
+					if ((int)m_remote_point_data.size() < BAC_REMOTE_POINT_COUNT)
+						m_remote_point_data.resize(BAC_REMOTE_POINT_COUNT);
+
+					int totalCount = entry_index_end - entry_index_start + 1;
+					int groupSize = BAC_REMOTE_POINT_GROUP_NUMBER;  // 20
+					int read_group = (totalCount + groupSize - 1) / groupSize;
+
+					for (int g = 0; g < read_group; ++g)
+					{
+						int temp_start = entry_index_start + g * groupSize;
+						if (temp_start > entry_index_end)
+							break;
+						int temp_end = temp_start + groupSize - 1;
+						if (temp_end > entry_index_end)
+							temp_end = entry_index_end;
+						if (temp_start >= BAC_REMOTE_POINT_COUNT)
+							break;
+						if (temp_end >= BAC_REMOTE_POINT_COUNT)
+							temp_end = BAC_REMOTE_POINT_COUNT - 1;
+
+						// READ_REMOTE_POINT fills m_remote_point_data[start..end]; the desktop
+						// Network Point window reads it in the same groups of 20.
+						if (GetPrivateDataSaveSPBlocking(entry_objectinstance, READ_REMOTE_POINT,
+							(uint8_t)temp_start, (uint8_t)temp_end, sizeof(Str_remote_point), 4) > 0)
+						{
+							Sleep(SEND_COMMAND_DELAY_TIME);
+						}
+						else
+						{
+							CString errorLog;
+							errorLog.Format(_T("ERROR: Read remote point failed start=%d, end=%d"), temp_start, temp_end);
+							WriteHandleWebViewMsgLog(_T("GET_WEBVIEW_LIST"), errorLog, 0);
+							if (msg_source == 0)
+								SetPaneString(BAC_SHOW_MISSION_RESULTS, errorLog);
+							WrapErrorMessage(builder, tempjson, outmsg, errorLog);
+							continue;
+						}
+
+						int npanel_id = temp_panel_id;
+						for (int idx = temp_start; idx <= temp_end; idx++)
+						{
+							const Str_remote_point& rec = m_remote_point_data.at(idx);
+
+							// Same derivation as the desktop Network Point window (BacnetRemotePoint.cpp).
+							unsigned char t_type = (unsigned char)((rec.point.point_type & 0x1F) | (rec.point.network & 0x60));
+							unsigned char high_3bit = (unsigned char)((rec.point.point_type & 0xE0) >> 5);
+							unsigned short dev_reg;
+							if (((t_type == MB_REG + 1) || (t_type == COIL_REG + 1) ||
+								 (t_type == DIS_INPUT_REG + 1) || (t_type == INPUT_REG + 1)) &&
+								(rec.point.network >= 128))
+							{
+								dev_reg = (unsigned short)(rec.point.number + ((rec.point.network - 128) * 8 + high_3bit) * 256);
+							}
+							else
+							{
+								dev_reg = (unsigned short)(high_3bit * 256 + rec.point.number);
+							}
+
+							const char* type_name = "";
+							switch (t_type)
+							{
+								case BAC_OUT + 1: type_name = "OUT"; break;
+								case BAC_IN + 1: type_name = "IN"; break;
+								case BAC_VAR + 1: type_name = "VAR"; break;
+								case COIL_REG + 1: type_name = "COIL_REG"; break;
+								case DIS_INPUT_REG + 1: type_name = "DIS_INPUT_REG"; break;
+								case INPUT_REG + 1: type_name = "INPUT_REG"; break;
+								case MB_REG + 1: type_name = "MB_REG"; break;
+								case BAC_AV + 1: type_name = "AV"; break;
+								case BAC_AI + 1: type_name = "AI"; break;
+								case BAC_AO + 1: type_name = "AO"; break;
+								case BAC_BO + 1: type_name = "BO"; break;
+								case BAC_MSV + 1: type_name = "MSV"; break;
+								case BAC_BV + 1: type_name = "BV"; break;
+								case BAC_BI + 1: type_name = "BI"; break;
+								case BAC_HOLDING_FLOAT_ABCD + 1: type_name = "MB_REG_FLOAT_ABCD"; break;
+								case BAC_HOLDING_FLOAT_CDAB + 1: type_name = "MB_REG_FLOAT_CDAB"; break;
+								case BAC_HOLDING_FLOAT_BADC + 1: type_name = "MB_REG_FLOAT_BADC"; break;
+								case BAC_HOLDING_FLOAT_DCBA + 1: type_name = "MB_REG_FLOAT_DCBA"; break;
+								case BAC_INPUT_FLOAT_ABCD + 1: type_name = "MB_INPUT_FLOAT_ABCD"; break;
+								case BAC_INPUT_FLOAT_CDAB + 1: type_name = "MB_INPUT_FLOAT_CDAB"; break;
+								case BAC_INPUT_FLOAT_BADC + 1: type_name = "MB_INPUT_FLOAT_BADC"; break;
+								case BAC_INPUT_FLOAT_DCBA + 1: type_name = "MB_INPUT_FLOAT_DCBA"; break;
+								default: break;
+							}
+
+							const bool is_float_type =
+								(t_type == BAC_HOLDING_FLOAT_ABCD + 1) || (t_type == BAC_HOLDING_FLOAT_CDAB + 1) ||
+								(t_type == BAC_HOLDING_FLOAT_BADC + 1) || (t_type == BAC_HOLDING_FLOAT_DCBA + 1) ||
+								(t_type == BAC_INPUT_FLOAT_ABCD + 1) || (t_type == BAC_INPUT_FLOAT_CDAB + 1) ||
+								(t_type == BAC_INPUT_FLOAT_BADC + 1) || (t_type == BAC_INPUT_FLOAT_DCBA + 1);
+
+							char value_text[32] = { 0 };
+							if (rec.device_online)
+							{
+								if (is_float_type)
+									sprintf_s(value_text, sizeof(value_text), "%.3f", ((float)rec.point_value) / 1000);
+								else
+									sprintf_s(value_text, sizeof(value_text), "%d", rec.point_value / 1000);
+							}
+							else
+							{
+								sprintf_s(value_text, sizeof(value_text), "-");
+							}
+
+							const bool no_description = (t_type == COIL_REG + 1) || (t_type == DIS_INPUT_REG + 1) ||
+								(t_type == INPUT_REG + 1);
+							// The desktop leaves the row empty when the panel/device are both 0, and also
+							// clears it when the register is past the address table and the type is not MB_REG.
+							bool blank_row = ((rec.point.sub_panel == 0) && (rec.point.panel == 0));
+							if (!blank_row && !no_description &&
+								(dev_reg >= (sizeof(TSTAT_5ABCDFG_LED_ADDRESS) / sizeof(TSTAT_5ABCDFG_LED_ADDRESS[0]))) &&
+								(t_type != MB_REG + 1))
+							{
+								blank_row = true;
+							}
+
+							std::string description;
+							if (!blank_row && !no_description)
+							{
+								const char* address_name = "";
+								unsigned char nFlag = rec.product_id;
+								if ((nFlag == PM_TSTAT6) || (nFlag == PM_TSTAT7) || (nFlag == PM_TSTAT5i) ||
+									(nFlag == PM_TSTAT8) || (nFlag == PM_TSTAT9))
+								{
+									if (dev_reg < (sizeof(TSTAT_6_ADDRESS) / sizeof(TSTAT_6_ADDRESS[0])))
+										address_name = TSTAT_6_ADDRESS[dev_reg].AddressName;
+								}
+								else if ((nFlag == PM_TSTATRUNAR) || (nFlag == PM_TSTAT5E) || (nFlag == PM_PM5E) ||
+									(nFlag == PM_TSTAT5H) || (nFlag == PM_TSTAT5G))
+								{
+									if (dev_reg < (sizeof(TSTAT_5EH_LCD_ADDRESS) / sizeof(TSTAT_5EH_LCD_ADDRESS[0])))
+										address_name = TSTAT_5EH_LCD_ADDRESS[dev_reg].AddressName;
+								}
+								else if (nFlag == PM_T36CT)
+								{
+									if (dev_reg < T3_REG_TOTAL_COUNT)
+										address_name = T3_6CT[dev_reg].AddressName;
+								}
+								else if (nFlag == PM_T3PT10)
+								{
+									if (dev_reg < T3_REG_TOTAL_COUNT)
+										address_name = T3_RTD[dev_reg].AddressName;
+								}
+								else if (nFlag == PM_T38I13O)
+								{
+									if (dev_reg < T3_REG_TOTAL_COUNT)
+										address_name = T3_8I13O[dev_reg].AddressName;
+								}
+								description = address_name;
+								if (description.size() > 7 && _strnicmp(description.c_str(), "MODBUS_", 7) == 0)
+									description = description.substr(7);
+							}
+
+							tempjson["data"]["device_data"][point_idx]["pid"] = npanel_id;
+							tempjson["data"]["device_data"][point_idx]["type"] = "REMOTE";
+							tempjson["data"]["device_data"][point_idx]["index"] = idx;
+							tempjson["data"]["device_data"][point_idx]["id"] = "REM" + to_string(idx + 1);
+							tempjson["data"]["device_data"][point_idx]["command"] = to_string(npanel_id) + "REM" + to_string(idx + 1);
+							tempjson["data"]["device_data"][point_idx]["blank"] = blank_row;
+							tempjson["data"]["device_data"][point_idx]["main_panel"] = (int)rec.point.panel;
+							tempjson["data"]["device_data"][point_idx]["device_id"] = (int)rec.point.sub_panel;
+							tempjson["data"]["device_data"][point_idx]["point_number"] = (int)dev_reg;
+							tempjson["data"]["device_data"][point_idx]["object_instance"] = (unsigned int)rec.object_instance;
+							tempjson["data"]["device_data"][point_idx]["point_type"] = (int)t_type;
+							tempjson["data"]["device_data"][point_idx]["type_name"] = type_name;
+							tempjson["data"]["device_data"][point_idx]["value"] = value_text;
+							tempjson["data"]["device_data"][point_idx]["point_value"] = rec.point_value;
+							tempjson["data"]["device_data"][point_idx]["status"] = rec.device_online ? "OK" : "-";
+							tempjson["data"]["device_data"][point_idx]["description"] = description;
+							tempjson["data"]["device_data"][point_idx]["time_remaining"] = (int)rec.time_remaining;
+							tempjson["data"]["device_data"][point_idx]["network"] = (int)rec.point.network;
+							tempjson["data"]["device_data"][point_idx]["auto_manual"] = (int)rec.auto_manual;
+							tempjson["data"]["device_data"][point_idx]["digital_analog"] = (int)rec.digital_analog;
+							tempjson["data"]["device_data"][point_idx]["device_online"] = (int)rec.device_online;
+							tempjson["data"]["device_data"][point_idx]["product_id"] = (int)rec.product_id;
+							tempjson["data"]["device_data"][point_idx]["count"] = (int)rec.count;
+							tempjson["data"]["device_data"][point_idx]["read_write"] = (int)rec.read_write;
+
+							point_idx++;
+						}
 					} // for groups
 				}
 				break;
@@ -2620,15 +3600,21 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 		}
 
 
-		// Generate final JSON response once for all devices
-		const std::string output = Json::writeString(builder, tempjson);
-		CString temp_cs(output.c_str());
-		outmsg = temp_cs;
+		// Generate final JSON response once for all devices.
+		// A refusal written by a case above (WrapErrorMessage) must survive: overwriting it
+		// turns a failed read into a plain request echo, which the web cannot tell from data.
+		if (outmsg.IsEmpty())
+		{
+			const std::string output = Json::writeString(builder, tempjson);
+			CString temp_cs(output.c_str());
+			outmsg = temp_cs;
+		}
 
 		break;
 	}
 	case WEBVIEW_MESSAGE_TYPE::UPDATE_WEBVIEW_LIST:
 	{
+		outmsg.Empty();  // WrapErrorMessage writes the refusal here; it must survive to the end
 		int temp_panel_id = json.get("panelId", Json::nullValue).asInt();
 		int temp_serial_number = json.get("serialNumber", Json::nullValue).asInt();
 		int entry_type = json.get("entryType", Json::nullValue).asInt();
@@ -2822,6 +3808,533 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 			break;
 
 		}
+		case BAC_PID:  // PID Controllers / Loops
+		{
+			if ((entry_index >= 0) && entry_index + 1 > BAC_PID_COUNT)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_PID_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			// Start from the record already cached for this panel (the one Action 17 fills) so an
+			// update only has to carry the fields the user changed. If this panel was never read,
+			// fetch the record from the device instead of writing a half-cleared loop.
+			Str_controller_point rec;
+			if ((temp_panel_id < (int)g_controller_data.size()) &&
+				(entry_index < (int)g_controller_data[temp_panel_id].size()))
+			{
+				rec = g_controller_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READCONTROLLER_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Str_controller_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				memcpy(&rec, &s_controller_data[entry_index], sizeof(Str_controller_point));
+			}
+
+			if (json.isMember("auto_manual"))    rec.auto_manual = (uint8_t)json["auto_manual"].asInt();
+			if (json.isMember("output_value"))   rec.value = json["output_value"].asInt();
+			if (json.isMember("input_value"))    rec.input_value = json["input_value"].asInt();
+			if (json.isMember("units"))          rec.units = (uint8_t)json["units"].asInt();
+			// NOT "action": that key is the webview action id (16) of this very request. The
+			// controller's direct/reverse flag travels as "action_field".
+			if (json.isMember("action_field"))   rec.action = (uint8_t)json["action_field"].asInt();
+			if (json.isMember("proportional"))   rec.proportional = (uint8_t)json["proportional"].asInt();
+			if (json.isMember("integral"))       rec.reset = (uint8_t)json["integral"].asInt();
+			if (json.isMember("differential"))   rec.rate = (uint8_t)json["differential"].asInt();
+			if (json.isMember("bias"))           rec.bias = (uint8_t)json["bias"].asInt();
+			if (json.isMember("time_type"))      rec.repeats_per_min = (uint8_t)json["time_type"].asInt();
+			if (json.isMember("setpoint_value")) rec.setpoint_value = json["setpoint_value"].asInt();
+
+			if (json.isMember("input_panel"))    rec.input.panel = (uint8_t)json["input_panel"].asInt();
+			if (json.isMember("input_type"))     rec.input.point_type = (uint8_t)json["input_type"].asInt();
+			if (json.isMember("input_number"))   rec.input.number = (uint8_t)json["input_number"].asInt();
+
+			if (json.isMember("setpoint_panel"))  rec.setpoint.panel = (uint8_t)json["setpoint_panel"].asInt();
+			if (json.isMember("setpoint_type"))   rec.setpoint.point_type = (uint8_t)json["setpoint_type"].asInt();
+			if (json.isMember("setpoint_number")) rec.setpoint.number = (uint8_t)json["setpoint_number"].asInt();
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+
+			unsigned int temp_objectinstance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+
+			// WritePrivateData copies the WRITEPID_T3000 payload out of m_controller_data, so the
+			// edited record has to be placed there before the write.
+			if ((int)m_controller_data.size() <= entry_index)
+				m_controller_data.resize(entry_index + 1);
+			m_controller_data.at(entry_index) = rec;
+
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=PID, Index=%d"), temp_objectinstance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			int ret_results = WritePrivateData_Blocking(temp_objectinstance, WRITEPID_T3000, entry_index, entry_index, 4, (char*)&rec);
+			if (ret_results > 0)
+			{
+				if ((temp_panel_id < (int)g_controller_data.size()) &&
+					(entry_index < (int)g_controller_data[temp_panel_id].size()))
+				{
+					memcpy(&g_controller_data[temp_panel_id].at(entry_index), &rec, sizeof(Str_controller_point));
+				}
+			}
+			else
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			break;
+		}
+		case BAC_GRP:  // Graphics / Screens
+		{
+			if ((entry_index >= 0) && entry_index + 1 > BAC_SCREEN_COUNT)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_SCREEN_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			// Same shape as the PID branch: start from the record cached for this panel (Action 17
+			// fills it), or read the one screen from the device when the panel was never read.
+			Control_group_point rec;
+			if ((temp_panel_id < (int)g_screen_data.size()) &&
+				(entry_index < (int)g_screen_data[temp_panel_id].size()))
+			{
+				rec = g_screen_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READSCREEN_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Control_group_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				memcpy(&rec, &s_screen_data[entry_index], sizeof(Control_group_point));
+			}
+
+			if (json.isMember("description"))
+			{
+				memset(rec.description, 0, sizeof(rec.description));
+				strncpy((char*)rec.description, json["description"].asCString(), STR_SCREEN_DESCRIPTION_LENGTH - 1);
+			}
+			if (json.isMember("label"))
+			{
+				memset(rec.label, 0, sizeof(rec.label));
+				strncpy((char*)rec.label, json["label"].asCString(), STR_SCREEN_LABLE_LENGTH - 1);
+			}
+			if (json.isMember("count"))
+				rec.webview_element_count = (uint8_t)json["count"].asInt();
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+			unsigned int temp_objectinstance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=GRP, Index=%d"), temp_objectinstance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			int ret_results = WritePrivateData_Blocking(temp_objectinstance, WRITESCREEN_T3000, entry_index, entry_index, 4, (char*)&rec);
+			if (ret_results > 0)
+			{
+				if ((temp_panel_id < (int)g_screen_data.size()) &&
+					(entry_index < (int)g_screen_data[temp_panel_id].size()))
+				{
+					memcpy(&g_screen_data[temp_panel_id].at(entry_index), &rec, sizeof(Control_group_point));
+				}
+			}
+			else
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			break;
+		}
+		case ENUM_ARRAY:  // Arrays / Array name + size (16 records)
+		{
+			if ((entry_index < 0) || (entry_index + 1 > BAC_ARRAY_ITEM_COUNT))
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_ARRAY_ITEM_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+
+			if ((int)m_Array_data.size() < BAC_ARRAY_ITEM_COUNT)
+				m_Array_data.resize(BAC_ARRAY_ITEM_COUNT);
+
+			// Start from the record cached for this panel (Action 17 fills it), or read
+			// the one array from the device when the panel was never read.
+			Str_array_point rec;
+			if ((temp_panel_id < (int)g_array_data.size()) &&
+				(entry_index < (int)g_array_data[temp_panel_id].size()))
+			{
+				rec = g_array_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READARRAY_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Str_array_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				rec = s_Array_data;
+			}
+
+			if (json.isMember("label"))
+			{
+				memset(rec.label, 0, sizeof(rec.label));
+				strncpy((char*)rec.label, json["label"].asCString(), STR_ARRAY_NAME_LENGTH);
+			}
+			if (json.isMember("array_size"))
+				rec.array_size = (uint16_t)json["array_size"].asInt();
+
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=ARRAY, Index=%d"),
+				g_Device_Basic_Setting[temp_panel_id].reg.object_instance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			// WRITEARRAY_T3000 puts m_Array_data[entry_index] on the wire.
+			m_Array_data.at(entry_index) = rec;
+			int ret_results = Write_Private_Data_Blocking(WRITEARRAY_T3000, entry_index, entry_index, g_bac_instance);
+			if (ret_results <= 0)
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			if ((temp_panel_id < (int)g_array_data.size()) &&
+				(entry_index < (int)g_array_data[temp_panel_id].size()))
+			{
+				memcpy(&g_array_data[temp_panel_id].at(entry_index), &rec, sizeof(Str_array_point));
+			}
+			break;
+		}
+		case BAC_ALARMM:  // Alarm log / BACnet alarm monitoring (16 records)
+		{
+			if ((entry_index < 0) || (entry_index + 1 > BAC_ALARMLOG_COUNT))
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_ALARMLOG_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+
+			if ((int)m_alarmlog_data.size() < BAC_ALARMLOG_COUNT)
+				m_alarmlog_data.resize(BAC_ALARMLOG_COUNT);
+
+			// Start from the record cached for this panel (Action 17 fills it), or read
+			// the one alarm from the device when the panel was never read.
+			Alarm_point rec;
+			if ((temp_panel_id < (int)g_alarmlog_data.size()) &&
+				(entry_index < (int)g_alarmlog_data[temp_panel_id].size()))
+			{
+				rec = g_alarmlog_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READALARM_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Alarm_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				rec = m_alarmlog_data.at(entry_index);
+			}
+
+			if (json.isMember("acknowledged"))
+				rec.acknowledged = json["acknowledged"].asInt() ? 1 : 0;
+			if (json.isMember("restored"))
+				rec.restored = json["restored"].asInt() ? 1 : 0;
+			if (json.isMember("ddelete"))
+				rec.ddelete = json["ddelete"].asInt() ? 1 : 0;
+
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=ALARM, Index=%d"),
+				g_Device_Basic_Setting[temp_panel_id].reg.object_instance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			// WRITEALARM_T3000 puts m_alarmlog_data[entry_index] on the wire.
+			m_alarmlog_data.at(entry_index) = rec;
+			int ret_results = Write_Private_Data_Blocking(WRITEALARM_T3000, entry_index, entry_index, g_bac_instance);
+			if (ret_results <= 0)
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			if ((temp_panel_id < (int)g_alarmlog_data.size()) &&
+				(entry_index < (int)g_alarmlog_data[temp_panel_id].size()))
+			{
+				memcpy(&g_alarmlog_data[temp_panel_id].at(entry_index), &rec, sizeof(Alarm_point));
+			}
+			break;
+		}
+		case BAC_HOL:  // Holidays / Annual Routines (BACnet Calendar)
+		{
+			if ((entry_index < 0) || (entry_index + 1 > BAC_HOLIDAY_COUNT))
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				break;
+			}
+		
+			// Same shape as the GRP branch: start from the record cached for this panel
+			// (Action 17 fills it), or read the one holiday from the device when the
+			// panel was never read.
+			Str_annual_routine_point rec;
+			if ((temp_panel_id < (int)g_Annual_data.size()) &&
+				(entry_index < (int)g_Annual_data[temp_panel_id].size()))
+			{
+				rec = g_Annual_data[temp_panel_id].at(entry_index);
+			}
+			else
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READANNUALROUTINE_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Str_annual_routine_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				memcpy(&rec, &s_Annual_data[entry_index], sizeof(Str_annual_routine_point));
+			}
+		
+			if (json.isMember("description"))
+			{
+				memset(rec.description, 0, sizeof(rec.description));
+				strncpy((char*)rec.description, json["description"].asCString(), STR_ANNUAL_DESCRIPTION_LENGTH - 1);
+			}
+			if (json.isMember("label"))
+			{
+				memset(rec.label, 0, sizeof(rec.label));
+				strncpy((char*)rec.label, json["label"].asCString(), STR_ANNUAL_LABEL_LENGTH - 1);
+			}
+			if (json.isMember("value"))
+				rec.value = json["value"].asInt() ? 1 : 0;
+			if (json.isMember("auto_manual"))
+				rec.auto_manual = json["auto_manual"].asInt() ? 1 : 0;
+		
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+		
+			// WRITEHOLIDAY_T3000 puts m_Annual_data[entry_index] on the wire.
+			m_Annual_data.at(entry_index) = rec;
+			int ret_results = Write_Private_Data_Blocking(WRITEHOLIDAY_T3000, entry_index, entry_index, g_bac_instance);
+			if (ret_results <= 0)
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+			if ((temp_panel_id < (int)g_Annual_data.size()) &&
+				(entry_index < (int)g_Annual_data[temp_panel_id].size()))
+			{
+				memcpy(&g_Annual_data[temp_panel_id].at(entry_index), &rec, sizeof(Str_annual_routine_point));
+			}
+		
+			// Date list (day-of-year bitmap) when the payload carries one.
+			if (json.isMember("data") && json["data"].isArray() && ((int)json["data"].size() >= ANNUAL_CODE_SIZE))
+			{
+				for (int m = 0; m < ANNUAL_CODE_SIZE; m++)
+					g_DayState[entry_index][m] = (byte)json["data"][m].asInt();
+				// WRITEANNUALSCHEDULE_T3000 puts g_DayState[entry_index] on the wire, so the
+				// per-panel cache follows what was actually sent.
+				if (Write_Private_Data_Blocking(WRITEANNUALSCHEDULE_T3000, entry_index, entry_index, g_bac_instance) > 0)
+				{
+					memcpy(gp_DayState[temp_panel_id][entry_index], g_DayState[entry_index], ANNUAL_CODE_SIZE);
+				}
+			}
+			break;
+		}
+		case BAC_SCH:  // Schedules / Weekly Routines
+		{
+			if ((entry_index < 0) || (entry_index + 1 > BAC_SCHEDULE_COUNT))
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("Index is invalid."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Index is invalid."));
+				CString errorLog;
+				errorLog.Format(_T("ERROR: Invalid entry_index=%d (max=%d)"), entry_index, BAC_SCHEDULE_COUNT);
+				WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), errorLog, 0);
+				break;
+			}
+
+			if (g_Device_Basic_Setting[temp_panel_id].reg.n_serial_number != temp_serial_number)
+			{
+				if (msg_source == 0)
+					SetPaneString(BAC_SHOW_MISSION_RESULTS, _T("The serial number does not match the panel."));
+				WrapErrorMessage(builder, tempjson, outmsg, _T("The serial number does not match the panel."));
+				break;
+			}
+
+			// Always read the record from the device first: g_Weekly_data is sized for
+			// every slot from startup and holds zeros until something fills it, so
+			// editing a field on a never-read panel would overwrite the whole schedule.
+			Str_weekly_routine_point rec;
+			{
+				unsigned int read_instance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+				if (GetPrivateDataSaveSPBlocking(read_instance, READWEEKLYROUTINE_T3000,
+					(uint8_t)entry_index, (uint8_t)entry_index, sizeof(Str_weekly_routine_point), 4) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Read data timeout."));
+					break;
+				}
+				rec = s_Weekly_data[entry_index];
+			}
+
+			// Only the fields present in the request are touched, so a cell edit in the
+			// webview updates one column and leaves the rest of the record alone.
+			if (json.isMember("description"))
+			{
+				memset(rec.description, 0, sizeof(rec.description));
+				strncpy((char*)rec.description, json["description"].asCString(), sizeof(rec.description) - 1);
+			}
+			if (json.isMember("label"))
+			{
+				memset(rec.label, 0, sizeof(rec.label));
+				strncpy((char*)rec.label, json["label"].asCString(), sizeof(rec.label) - 1);
+			}
+			if (json.isMember("auto_manual"))
+				rec.auto_manual = (uint8_t)json["auto_manual"].asInt();
+			if (json.isMember("output"))
+				rec.value = (uint8_t)json["output"].asInt();
+			if (json.isMember("state1"))
+				rec.override_1_value = (uint8_t)json["state1"].asInt();
+			if (json.isMember("state2"))
+				rec.override_2_value = (uint8_t)json["state2"].asInt();
+			if (json.isMember("holiday1"))
+			{
+				int holiday_1 = json["holiday1"].asInt();
+				if ((holiday_1 >= 1) && (holiday_1 <= BAC_HOLIDAY_COUNT))
+				{
+					rec.override_1.panel = (uint8_t)temp_panel_id;
+					rec.override_1.point_type = BAC_HOL + 1;
+					rec.override_1.number = (uint8_t)(holiday_1 - 1);
+				}
+				else
+				{
+					rec.override_1.panel = 0;
+					rec.override_1.point_type = 0;
+					rec.override_1.number = 0;
+				}
+			}
+			if (json.isMember("holiday2"))
+			{
+				int holiday_2 = json["holiday2"].asInt();
+				if ((holiday_2 >= 1) && (holiday_2 <= BAC_HOLIDAY_COUNT))
+				{
+					rec.override_2.panel = (uint8_t)temp_panel_id;
+					rec.override_2.point_type = BAC_HOL + 1;
+					rec.override_2.number = (uint8_t)(holiday_2 - 1);
+				}
+				else
+				{
+					rec.override_2.panel = 0;
+					rec.override_2.point_type = 0;
+					rec.override_2.number = 0;
+				}
+			}
+
+			// Write_Private_Data_Blocking sends m_Weekly_data for WRITESCHEDULE_T3000,
+			// so the edited record goes through that working copy.
+			m_Weekly_data.at(entry_index) = rec;
+			unsigned int temp_objectinstance = g_Device_Basic_Setting[temp_panel_id].reg.object_instance;
+			CString writeLog;
+			writeLog.Format(_T("Writing to device: ObjectInstance=%d, Type=SCH, Index=%d"), temp_objectinstance, entry_index);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), writeLog, 0);
+
+			int n_ret = Write_Private_Data_Blocking(WRITESCHEDULE_T3000, entry_index, entry_index, g_bac_instance);
+			if (n_ret > 0)
+			{
+				memcpy(&g_Weekly_data.at(temp_panel_id).at(entry_index), &rec, sizeof(Str_weekly_routine_point));
+				int n_index = SearchDataIndexByPanel(temp_panel_id, READWEEKLYROUTINE_T3000, entry_index);
+				if ((n_index >= 0) && (n_index <= 255))
+				{
+					memcpy(&m_backbround_data.at(n_index).ret_data.m_group_schedual_data, &g_Weekly_data[temp_panel_id].at(entry_index), sizeof(Str_weekly_routine_point));
+				}
+			}
+			else
+			{
+				WrapErrorMessage(builder, tempjson, outmsg, _T("Write data timeout."));
+				break;
+			}
+
+			// Weekly time table from the "Edit Schedule" dialog: times and per-cell flags
+			// are two separate private transfers, same as the desktop dialog does.
+			if (json.isMember("time"))
+			{
+				for (int col = 0; col < 9; col++)
+				{
+					for (int row = 0; row < 8; row++)
+					{
+						m_Schedual_Time_data.at(entry_index).Schedual_Day_Time[row][col].time_hours = (uint8_t)json["time"][col][row]["hours"].asInt();
+						m_Schedual_Time_data.at(entry_index).Schedual_Day_Time[row][col].time_minutes = (uint8_t)json["time"][col][row]["minutes"].asInt();
+						m_Schedual_time_flag.at(entry_index).Time_flag[row][col] = (uint8_t)json["time"][col][row]["flag"].asInt();
+					}
+				}
+				if (Write_Private_Data_Blocking(WRITETIMESCHEDULE_T3000, entry_index, entry_index, g_bac_instance) <= 0)
+				{
+					WrapErrorMessage(builder, tempjson, outmsg, _T("Write schedule time timeout."));
+					break;
+				}
+				Write_Private_Data_Blocking(WRITE_SCHEDUAL_TIME_FLAG, entry_index, entry_index, g_bac_instance);
+			}
+			break;
+		}
 		case WRITE_MISC:
 		{
 			if (entry_index != 0)
@@ -2937,14 +4450,25 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 		}
 			break;
 		default:
+		{
+			CString unsupported;
+			unsupported.Format(_T("Unsupported entry type %d."), entry_type);
+			WrapErrorMessage(builder, tempjson, outmsg, unsupported);
+			WriteHandleWebViewMsgLog(_T("UPDATE_WEBVIEW_LIST"), unsupported, 0);
 			break;
 		}
+		}
 
-		tempjson["action"] = "UPDATE_WEBVIEW_LIST";
-		tempjson["data"]["status"] = true;
-		const std::string output = Json::writeString(builder, tempjson);
-		CString temp_cs(output.c_str());
-		outmsg = temp_cs;
+		// An error path has already filled outmsg (WrapErrorMessage) — only answer with the
+		// success envelope when nothing was refused, or every failure reads as success.
+		if (outmsg.IsEmpty())
+		{
+			tempjson["action"] = "UPDATE_WEBVIEW_LIST";
+			tempjson["data"]["status"] = true;
+			const std::string output = Json::writeString(builder, tempjson);
+			CString temp_cs(output.c_str());
+			outmsg = temp_cs;
+		}
 
 
 
@@ -3262,6 +4786,8 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 				gp_DayState[panel_id][entry_index][m] = json["data"]["data"][m].asInt();
 			}
 
+			// WRITEANNUALSCHEDULE_T3000 puts g_DayState[entry_index] on the wire, not gp_DayState.
+			memcpy(g_DayState[entry_index], gp_DayState[panel_id][entry_index], ANNUAL_CODE_SIZE);
 			n_ret = Write_Private_Data_Blocking(WRITEANNUALSCHEDULE_T3000, entry_index, entry_index, g_bac_instance);
 			if (n_ret > 0)
 			{
@@ -4036,6 +5562,354 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 		outmsg = CString(Json::writeString(builder, tempjson).c_str());
 	}
 	break;
+	case WEBVIEW_MESSAGE_TYPE::REPORT_CONTEXT:
+	{
+		tempjson["action"] = "REPORT_CONTEXT_RES";
+		tempjson["version"] = std::string(CT2A(ReportExeVersion()));
+		tempjson["windows"] = std::string(CT2A(ReportWindowsVersion()));
+		tempjson["locale"] = (int)::GetUserDefaultUILanguage();
+		tempjson["building"] = std::string(CT2A(pFrame->m_strCurMainBuildingName));
+		tempjson["panel"] = bac_gloab_panel;
+		tempjson["device_serial"] = (int)g_selected_serialnumber;
+		tempjson["log_lines"] = CRuntimeLog::Instance().Count();
+		/* The shot taken when the menu opened this window, so the report starts with it attached. */
+		if (!s_pendingReportShotPath.IsEmpty()
+			&& ::GetFileAttributes(s_pendingReportShotPath) != INVALID_FILE_ATTRIBUTES)
+		{
+			CString pendingDataUrl = ReportFileAsDataUrl(s_pendingReportShotPath);
+			tempjson["pending_shot"] = std::string(CT2A(s_pendingReportShotPath));
+			tempjson["pending_shot_data"] = std::string(CT2A(pendingDataUrl));
+		}
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	case WEBVIEW_MESSAGE_TYPE::REPORT_LOGS:
+	{
+		tempjson["action"] = "REPORT_LOGS_RES";
+		const int count = json.get("count", 200).asInt();
+		tempjson["text"] = std::string(CT2A(CRuntimeLog::Instance().Tail(count)));
+		tempjson["saved"] = std::string(CT2A(CRuntimeLog::Instance().Save()));
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	case WEBVIEW_MESSAGE_TYPE::REPORT_CAPTURE:
+	{
+		tempjson["action"] = "REPORT_CAPTURE_RES";
+		CString path;
+		int w = 0, h = 0;
+		const bool whole = json.get("whole", true).asBool();
+
+		/* Flicker-free first: the picture is assembled from the app's own windows, which needs nothing
+		   hidden. Only when a pane refuses to paint - or the app is minimised - step this window aside
+		   for a moment and copy the screen instead. */
+		HWND hostWindow = (::IsWindow(s_webViewHostWindow) != FALSE) ? s_webViewHostWindow : NULL;
+		HWND appWindow = (pFrame != nullptr) ? pFrame->GetSafeHwnd() : NULL;
+		bool captured = (appWindow != NULL) && ReportCapturePng(appWindow, whole, false, path, w, h);
+
+		if (!captured && appWindow != NULL)
+		{
+			const bool appWasMinimised = (::IsIconic(appWindow) != FALSE);
+			::ShowWindow(appWindow, appWasMinimised ? SW_RESTORE : SW_SHOW);
+			::SetForegroundWindow(appWindow);
+			if (hostWindow != NULL)
+			{
+				::ShowWindow(hostWindow, SW_HIDE);
+			}
+			::Sleep(200);
+
+			captured = ReportCapturePng(appWindow, whole, true, path, w, h);
+
+			if (hostWindow != NULL)
+			{
+				::ShowWindow(hostWindow, SW_SHOW);
+				::SetForegroundWindow(hostWindow);
+			}
+		}
+
+		if (captured)
+		{
+			tempjson["ok"] = true;
+			tempjson["path"] = std::string(CT2A(path));
+			tempjson["width"] = w;
+			tempjson["height"] = h;
+			/* The bytes travel with the answer, so the thumbnail never depends on a second request. */
+			tempjson["dataUrl"] = std::string(CT2A(ReportFileAsDataUrl(path)));
+			RUNTIME_LOG("report", _T("screen captured"));
+		}
+		else
+		{
+			tempjson["ok"] = false;
+			tempjson["error"] = "capture failed";
+			RUNTIME_LOG("report", _T("screen capture failed"));
+		}
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	case WEBVIEW_MESSAGE_TYPE::REPORT_CLIPBOARD:
+	{
+		tempjson["action"] = "REPORT_CLIPBOARD_RES";
+		CString png(json.get("path", "").asString().c_str());
+		tempjson["ok"] = ReportCopyPngToClipboard(png);
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	/* Brand/settings for the web UI, taken from AppConfig.props: those properties are compiled into
+	   this exe as MY_* macros, so a customer's rebuild carries their values - no extra config file
+	   to read. Whatever the props do not provide is left out of the answer and the web UI keeps
+	   its own default. Read-only, takes no payload. */
+	/* Same keys and same sequence as AppConfig.props. Each value is the MY_* macro the build stamps
+	   into this exe; a property the C++ compiler has no macro for yet stays empty - the web UI then
+	   keeps its own default. */
+	case WEBVIEW_MESSAGE_TYPE::APP_CONFIG:
+	{
+		tempjson["action"] = "APP_CONFIG_RES";
+		tempjson["AppOutputName"] = std::string(CT2A(CString(_T("") MY_NAME)));
+		tempjson["AppUpdateDownloadLink"] = "";
+		tempjson["AppOutputString"] = std::string(CT2A(CString(_T("") MY_NAME)));
+		tempjson["AppExeOutputName"] = std::string(CT2A(CString(_T("") MY_EXE_NAME)));
+		tempjson["AppExeOutputRaw"] = std::string(CT2A(CString(_T("") MY_EXE_NAME)));
+		tempjson["AppControlOutputName"] = "";
+		tempjson["AppControlDllNameString"] = std::string(CT2A(CString(_T("") MY_CONTROL_DLL_NAME)));
+		tempjson["AppLogNameString"] = std::string(CT2A(CString(_T("") MY_LOG_NAME)));
+		tempjson["AppLogDetailRaw"] = "";
+		tempjson["AppTitleRaw"] = std::string(CT2A(CString(_T("") MY_APP_TITLE)));
+		tempjson["AppTitleString"] = std::string(CT2A(CString(_T("") MY_APP_TITLE)));
+		tempjson["AppConfigName"] = std::string(CT2A(CString(_T("") MY_CONFIG)));
+		tempjson["AppConfigNameString"] = std::string(CT2A(CString(_T("") MY_CONFIG)));
+		tempjson["AppLegalCopyright"] = "";
+		tempjson["AppUpdateRaw"] = std::string(CT2A(CString(_T("") MY_UPDATE)));
+		tempjson["AppUpdateString"] = std::string(CT2A(CString(_T("") MY_UPDATE)));
+		tempjson["AppScanRaw"] = "";
+		tempjson["AppHelpRaw"] = "";
+		tempjson["AppImportLowerRaw"] = "";
+		tempjson["AppImportUpperRaw"] = "";
+		tempjson["AppBacnetRaw"] = "";
+		/* Not AppConfig.props: read from the running exe. */
+		tempjson["Version"] = std::string(CT2A(ReportExeVersion()));
+		tempjson["Locale"] = (int)::GetUserDefaultUILanguage();
+		/* TEMP: disabled to isolate the action-23 crash (GDI+ icon helper on the FFI worker thread).
+		tempjson["IconDataUrl"] = std::string(CT2A(ReportAppIconDataUrl())); */
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	/* Control Basic source for the Programs drawer.
+	   The read is the one the native editor makes: five 400-byte blocks (GetProgramData_Blocking) and
+	   the same disassembler (desassembler_program), so the text the web shows is the text the desktop
+	   window would show. The device asked is the one the page names; when that differs from the app's
+	   own selection (what the desktop editor reads) both are tried. */
+	case WEBVIEW_MESSAGE_TYPE::PROGRAM_READ:
+	{
+		tempjson["action"] = "PROGRAM_READ_RES";
+		const int entry_index = json.get("entryIndex", Json::nullValue).asInt();
+		if (entry_index < 0 || entry_index >= BAC_PROGRAM_ITEM_COUNT)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("Program index is out of range."));
+			break;
+		}
+		/* Which device to ask: the one the page names (as Action 17 is given it) and, when that differs,
+		   the app's own selection - the desktop editor reads the latter, so it is always tried as well. */
+		const int object_instance = json.get("objectinstance", json.get("objectInstance", 0)).asInt();
+		uint32_t devices[2];
+		int device_count = 0;
+		if (object_instance > 0)
+		{
+			devices[device_count++] = (uint32_t)object_instance;
+		}
+		if (g_bac_instance > 0 && (device_count == 0 || devices[0] != (uint32_t)g_bac_instance))
+		{
+			devices[device_count++] = (uint32_t)g_bac_instance;
+		}
+
+		program_list_line = entry_index;   // desassembler_program() reads the current program
+		char* text = NULL;
+		std::string failure;
+		int code_length = 0;
+		for (int attempt = 0; attempt < device_count && text == NULL; ++attempt)
+		{
+			/* Nothing stale from an earlier read may look like this device's program. */
+			memset(mycode, 0, 2000);
+			memset(program_code[entry_index], 0, 2000);
+			program_code_length[entry_index] = 0;
+
+			bool read_ok = true;
+			for (int x = 0; x < 5; ++x)
+			{
+				if (GetProgramData_Blocking(devices[attempt], (uint8_t)entry_index, (uint8_t)entry_index, (uint8_t)x) <= 0)
+				{
+					read_ok = false;
+					break;
+				}
+				Sleep(SEND_COMMAND_DELAY_TIME);
+			}
+			if (!read_ok)
+			{
+				failure = "reading from the device timed out";
+				continue;
+			}
+
+			code_length = program_code_length[entry_index];
+			char* decoded = NULL;
+			try
+			{
+				decoded = desassembler_program();
+			}
+			catch (const std::exception& ex)
+			{
+				failure = ex.what();
+				decoded = NULL;
+			}
+			catch (...)
+			{
+				failure = "unknown error";
+				decoded = NULL;
+			}
+			/* The disassembler returns its write pointer, which has walked to the end of the text; the text
+			   itself is in my_display - the desktop editor reads that buffer, not the returned pointer. */
+			if (decoded != NULL)
+			{
+				text = my_display;
+			}
+			/* An empty answer for a zero-length program is valid - the desktop editor shows an empty window
+			   for it. An empty answer for a program the device says has code is not: the other device is
+			   tried before it is called a failure. */
+			if (decoded != NULL && text[0] == '\0' && code_length > 0)
+			{
+				failure = "the device reported code that could not be decoded";
+				text = NULL;
+			}
+			if (text == NULL && failure.empty())
+			{
+				failure = "the disassembler produced nothing";
+			}
+		}
+
+		if (text == NULL)
+		{
+			CString message;
+			message.Format(_T("Decode error: the program code could not be read (length %d%s%s)."),
+				code_length,
+				failure.empty() ? _T("") : _T(" - "),
+				failure.empty() ? _T("") : CString(failure.c_str()));
+			WrapErrorMessage(builder, tempjson, outmsg, message);
+			break;
+		}
+
+		/* The size is read the way Send computes it: the code length less its 9-byte header. */
+		bac_program_size = (code_length >= 9) ? (code_length - 9) : code_length;
+		bac_free_memory = 2000 - bac_program_size;
+
+		tempjson["ok"] = true;
+		tempjson["index"] = entry_index;
+		tempjson["code"] = std::string(text);
+		tempjson["size"] = bac_program_size;
+		tempjson["free"] = bac_free_memory;
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
+
+	/* Control Basic source back to the device: the compiler (Encode_Program) and the block write the
+	   native editor uses on Send. Text that does not compile is refused here exactly as the desktop
+	   refuses it, and the compiler's own words travel back in "error". */
+	case WEBVIEW_MESSAGE_TYPE::PROGRAM_WRITE:
+	{
+		tempjson["action"] = "PROGRAM_WRITE_RES";
+		const int entry_index = json.get("entryIndex", Json::nullValue).asInt();
+		const std::string code_text = json.get("code", "").asString();
+		if (entry_index < 0 || entry_index >= BAC_PROGRAM_ITEM_COUNT)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("Program index is out of range."));
+			break;
+		}
+		if (code_text.empty())
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("There is no program text to send."));
+			break;
+		}
+		/* The same target the read used: the page's device, the app's selection as the fallback. */
+		const int object_instance = json.get("objectinstance", json.get("objectInstance", 0)).asInt();
+		const uint32_t device_id = object_instance > 0 ? (uint32_t)object_instance : (uint32_t)g_bac_instance;
+
+		program_list_line = entry_index;
+		renumvar = program_re_line_number;      // the editor's "renumber program lines" setting
+		memset(editbuf, 0, sizeof(editbuf));
+		{
+			/* The text arrives with the browser's line ends; the compiler reads the CRLF form the
+			   RichEdit hands it, and it reads it in capitals. */
+			size_t at = 0;
+			for (size_t i = 0; i < code_text.size() && at + 2 < sizeof(editbuf); ++i)
+			{
+				const char ch = code_text[i];
+				if (ch == '\r')
+				{
+					continue;
+				}
+				if (ch == '\n')
+				{
+					editbuf[at++] = '\r';
+					editbuf[at++] = '\n';
+					continue;
+				}
+				editbuf[at++] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 'a' + 'A') : ch;
+			}
+			editbuf[at] = '\0';
+		}
+
+		Encode_Program();
+		if (error != -1)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, CString(mesbuf));
+			break;
+		}
+		if (my_lengthcode > 1990)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("Encode Program Code Length is too large"));
+			break;
+		}
+
+		memset(program_code[entry_index], 0, 2000);
+		memcpy_s(program_code[entry_index], 2000, mycode, my_lengthcode);
+		program_code_length[entry_index] = program_code[entry_index][1] * 256 + (unsigned char)program_code[entry_index][0];
+		if ((my_lengthcode > program_code_length[entry_index]) && my_lengthcode < 2000)
+		{
+			program_code_length[entry_index] = my_lengthcode;
+		}
+		bac_program_size = (program_code_length[entry_index] >= 9) ? (program_code_length[entry_index] - 9) : program_code_length[entry_index];
+		bac_free_memory = 2000 - bac_program_size;
+
+		const int npart = (my_lengthcode / 401) + 1;
+		bool write_ok = true;
+		for (int part = 0; part < npart; ++part)
+		{
+			if (WriteProgramData_Blocking(device_id, WRITEPROGRAMCODE_T3000, (uint8_t)entry_index, (uint8_t)entry_index, (uint8_t)part) < 0)
+			{
+				write_ok = false;
+				break;
+			}
+		}
+		if (!write_ok)
+		{
+			WrapErrorMessage(builder, tempjson, outmsg, _T("Write Program Code Timeout!"));
+			break;
+		}
+
+		if ((size_t)entry_index < m_Program_data.size())
+		{
+			m_Program_data.at(entry_index).bytes = (uint16_t)bac_program_size;
+		}
+
+		tempjson["ok"] = true;
+		tempjson["index"] = entry_index;
+		tempjson["size"] = bac_program_size;
+		tempjson["free"] = bac_free_memory;
+		tempjson["message"] = "Resource Compile succeeded.";
+		outmsg = CString(Json::writeString(builder, tempjson).c_str());
+	}
+	break;
 	default:
 		break;
 	}
@@ -4045,6 +5919,7 @@ void HandleWebViewMsg(CString msg, CString& outmsg, int msg_source = 0)
 void BacnetWebViewAppWindow::ProcessWebviewMsg(CString msg)
 {
 	CString outmsg;
+	s_webViewHostWindow = m_mainWindow;
 	HandleWebViewMsg(msg, outmsg);
 	if (!outmsg.IsEmpty())
 		m_webView->PostWebMessageAsJson(outmsg);

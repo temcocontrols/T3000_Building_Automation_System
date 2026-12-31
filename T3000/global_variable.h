@@ -1966,7 +1966,7 @@ vector <_panel_info> g_bacnet_panel_info;  // Container that maps an object inst
 vector <Str_out_point> m_Output_data;					vector < vector<Str_out_point> >			  g_Output_data; // Collection of outputs for every panel.
 vector <Str_in_point>  m_Input_data;					vector < vector<Str_in_point> >				  g_Input_data; // Collection of inputs for every panel.
 vector <Str_program_point>  m_Program_data;				vector < vector<Str_program_point> >		  g_Program_data;
-vector <Str_array_point> m_Array_data;
+vector <Str_array_point> m_Array_data; vector < vector<Str_array_point> > g_array_data;
 vector <Str_variable_point>  m_Variable_data;			vector < vector<Str_variable_point> >		  g_Variable_data;
 vector <Str_variable_point>  m_pvar_data;			    vector < vector<Str_variable_point> >		  g_pvar_data;
 vector <Str_weekly_routine_point> m_Weekly_data;		vector < vector<Str_weekly_routine_point> >   g_Weekly_data;
